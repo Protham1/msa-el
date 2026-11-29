@@ -26,6 +26,7 @@ type Span struct {
 	ParentSpanID      string         `json:"parentSpanId,omitempty"`
 	ServiceName       string         `json:"serviceName"`
 	OperationName     string         `json:"operationName"`
+	Kind              string         `json:"kind,omitempty"`
 	StartTimeUnixNano string         `json:"startTimeUnixNano"`
 	DurationMs        float64        `json:"durationMs"`
 	Status            SpanStatus     `json:"status"`

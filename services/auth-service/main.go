@@ -199,6 +199,7 @@ func validate(w http.ResponseWriter, r *http.Request) {
 	mu.RUnlock()
 
 	span.SetAttributes(
+		attribute.String("auth.subject", "demo-user"),
 		attribute.Int("auth.delay_ms", currentDelay),
 		attribute.Bool("auth.failure", currentFailure),
 	)

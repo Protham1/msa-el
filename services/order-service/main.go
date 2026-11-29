@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -90,6 +91,13 @@ func run() error {
 		ctx, span := tracer.Start(r.Context(), "order.process")
 		defer span.End()
 
+		// Default to failed; the success path overwrites the result once the
+		// order is confirmed.
+		span.SetAttributes(
+			attribute.String("order.result", "failed"),
+			attribute.Int("order.item_count", 2),
+		)
+
 		// Call Payment and Inventory concurrently. Both results are always
 		// collected before responding so a fast failure cannot leave the
 		// sibling request in flight.
@@ -111,6 +119,15 @@ func run() error {
 			} else {
 				inventoryResult = result
 			}
+		}
+
+		// A zero status means the request never reached the service, so only
+		// record statuses for downstreams that actually answered.
+		if paymentResult.statusCode != 0 {
+			span.SetAttributes(attribute.Int("order.payment_status", paymentResult.statusCode))
+		}
+		if inventoryResult.statusCode != 0 {
+			span.SetAttributes(attribute.Int("order.inventory_status", inventoryResult.statusCode))
 		}
 
 		if paymentResult.err != nil || inventoryResult.err != nil {
@@ -146,9 +163,14 @@ func run() error {
 			return
 		}
 
+		orderID := fmt.Sprintf("ORD-%d", time.Now().UnixMilli())
+		span.SetAttributes(
+			attribute.String("order.id", orderID),
+			attribute.String("order.result", "confirmed"),
+		)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "confirmed",
-			"orderId":   fmt.Sprintf("ORD-%d", time.Now().UnixMilli()),
+			"orderId":   orderID,
 			"payment":   map[string]string{"status": "charged"},
 			"inventory": map[string]string{"status": "reserved"},
 		})

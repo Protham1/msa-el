@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -82,6 +83,10 @@ func run() error {
 		ctx, span := tracer.Start(r.Context(), "checkout.process")
 		defer span.End()
 
+		// Default to unavailable; each outcome path updates the result once it
+		// is known so every checkout span explains how far it got.
+		span.SetAttributes(attribute.String("checkout.result", "unavailable"))
+
 		// Step 1: Call Auth service
 		authReq, err := http.NewRequestWithContext(
 			ctx,
@@ -112,6 +117,8 @@ func run() error {
 		}
 		defer authResp.Body.Close()
 
+		span.SetAttributes(attribute.Int("checkout.auth_status", authResp.StatusCode))
+
 		// Drain the body so the connection can be reused.
 		if _, err := io.ReadAll(io.LimitReader(authResp.Body, maxResponseBody)); err != nil {
 			span.SetStatus(codes.Error, err.Error())
@@ -125,6 +132,7 @@ func run() error {
 
 		if authResp.StatusCode != http.StatusOK {
 			err := fmt.Errorf("auth validation failed with status %d", authResp.StatusCode)
+			span.SetAttributes(attribute.String("checkout.result", "auth_failed"))
 			span.SetStatus(codes.Error, err.Error())
 			span.RecordError(err)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication failed"})
@@ -161,6 +169,8 @@ func run() error {
 		}
 		defer orderResp.Body.Close()
 
+		span.SetAttributes(attribute.Int("checkout.order_status", orderResp.StatusCode))
+
 		orderBody, err := io.ReadAll(io.LimitReader(orderResp.Body, maxResponseBody))
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
@@ -174,6 +184,7 @@ func run() error {
 
 		if orderResp.StatusCode != http.StatusOK {
 			err := fmt.Errorf("order processing failed with status %d", orderResp.StatusCode)
+			span.SetAttributes(attribute.String("checkout.result", "order_failed"))
 			span.SetStatus(codes.Error, err.Error())
 			span.RecordError(err)
 			w.Header().Set("Content-Type", "application/json")
@@ -196,6 +207,7 @@ func run() error {
 			return
 		}
 
+		span.SetAttributes(attribute.String("checkout.result", "success"))
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":  "success",
 			"message": "checkout completed",

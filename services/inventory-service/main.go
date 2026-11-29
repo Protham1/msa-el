@@ -17,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -90,6 +91,14 @@ func run() error {
 		currentDelay := delayMs
 		mu.RUnlock()
 
+		span.SetAttributes(
+			attribute.String("inventory.status", "failed"),
+			attribute.String("inventory.sku", "SKU-42"),
+			attribute.Int("inventory.quantity", 1),
+			attribute.Int("inventory.available", 42),
+			attribute.Int("inventory.delay_ms", currentDelay),
+		)
+
 		// Apply simulated delay, but abandon it if the caller goes away.
 		if currentDelay > 0 {
 			select {
@@ -101,6 +110,7 @@ func run() error {
 			}
 		}
 
+		span.SetAttributes(attribute.String("inventory.status", "reserved"))
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "in_stock",
 			"message":   "inventory check passed",

@@ -17,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -101,6 +102,14 @@ func run() error {
 		currentFailure := failureOn
 		mu.RUnlock()
 
+		span.SetAttributes(
+			attribute.String("payment.status", "failed"),
+			attribute.Float64("payment.amount", 42.50),
+			attribute.String("payment.currency", "USD"),
+			attribute.Int("payment.delay_ms", currentDelay),
+			attribute.Bool("payment.failure", currentFailure),
+		)
+
 		// Apply simulated delay, but abandon it if the caller goes away.
 		if currentDelay > 0 {
 			select {
@@ -124,6 +133,7 @@ func run() error {
 			return
 		}
 
+		span.SetAttributes(attribute.String("payment.status", "charged"))
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "charged",
 			"message": "payment processed successfully",
