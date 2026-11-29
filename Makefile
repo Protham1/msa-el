@@ -6,7 +6,7 @@
 
 SERVICES := auth-service gateway inventory-service order-service payment-service traceflow-api
 
-.PHONY: up down logs check test fmt clean dashboard-build
+.PHONY: up down logs check test fmt clean dashboard-build dashboard-check
 
 up:
 	docker compose up -d --build --wait
@@ -17,17 +17,20 @@ down:
 logs:
 	docker compose logs -f --tail=100
 
-# Vet, test, and build each module, then build the dashboard.
-check: $(addprefix check-,$(SERVICES)) dashboard-build
+# Vet, test, and build each module, then test and build the dashboard.
+check: $(addprefix check-,$(SERVICES)) dashboard-check
 
-# Run the Go tests for each module, then build the dashboard.
-test: $(addprefix test-,$(SERVICES)) dashboard-build
+# Run the Go tests for each module, then test and build the dashboard.
+test: $(addprefix test-,$(SERVICES)) dashboard-check
 
 check-%:
 	cd services/$* && go vet ./... && go test ./... && go build ./...
 
 test-%:
 	cd services/$* && go test ./...
+
+dashboard-check:
+	cd dashboard && npm test && npm run build
 
 dashboard-build:
 	cd dashboard && npm run build

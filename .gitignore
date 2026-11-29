@@ -2,3 +2,11 @@ node_modules/
 dist/
 *.exe
 *.tsbuildinfo
+
+# Go build outputs (binary names match service directories)
+services/*/auth-service
+services/*/gateway
+services/*/inventory-service
+services/*/order-service
+services/*/payment-service
+services/*/traceflow-api
