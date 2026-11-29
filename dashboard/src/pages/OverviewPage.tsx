@@ -13,10 +13,12 @@ import {
   RotateCcw,
   Server,
   Sparkles,
+  Square,
   TriangleAlert,
+  Undo2,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import type {
   CheckoutResult,
   DemoConfig,
@@ -25,10 +27,12 @@ import type {
   ScenarioRun,
   SeedResult,
   ServiceNode,
+  TrafficStatus,
 } from "../types/tracing";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import TraceTable from "../components/TraceTable";
 import { displayServiceName, formatCount, formatLatency, formatMs, pluralize } from "../lib/format";
+import "../styles/live.css";
 
 interface Props {
   refreshKey: number;
@@ -59,20 +63,37 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   const [seeding, setSeeding] = useState(false);
   const [seedResult, setSeedResult] = useState<SeedResult | null>(null);
   const [seedError, setSeedError] = useState("");
+  const [refund, setRefund] = useState<CheckoutResult | null>(null);
+  const [refundRunning, setRefundRunning] = useState(false);
+  const [refundError, setRefundError] = useState("");
+  const [traffic, setTraffic] = useState<TrafficStatus | null>(null);
+  const [trafficBusy, setTrafficBusy] = useState(false);
+  const [trafficError, setTrafficError] = useState("");
+  const [trafficUnavailable, setTrafficUnavailable] = useState(false);
+  const [trafficRate, setTrafficRate] = useState(1);
+  const [trafficDuration, setTrafficDuration] = useState(60);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
+  const trafficRunning = traffic?.running ?? false;
+
+  const load = useCallback(async (options?: { quiet?: boolean }) => {
+    const quiet = options?.quiet ?? false;
+    if (!quiet) {
+      setLoading(true);
+      setError("");
+    }
     try {
       const [overviewData, serviceData] = await Promise.all([api.overview(), api.services()]);
       setOverview(overviewData);
       setServices(serviceData);
       onDataStatus("live");
     } catch (err) {
+      // Polling must not blank the page: keep the current content and let the
+      // next quiet refresh try again.
+      if (quiet) return;
       setError(err instanceof Error ? err.message : "Could not reach the TraceFlow API.");
       onDataStatus("unavailable");
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [onDataStatus]);
 
@@ -107,6 +128,88 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
       });
     return () => { cancelled = true; };
   }, [refreshKey]);
+
+  // Live traffic is optional too: an older API build without the route only
+  // needs the small unavailable note inside the scenario lab.
+  useEffect(() => {
+    let cancelled = false;
+    api.traffic()
+      .then((status) => {
+        if (cancelled) return;
+        setTraffic(status);
+        setTrafficUnavailable(false);
+        setTrafficError("");
+        // A run started from the command palette (or another tab) may use a
+        // different rate; show the controls the generator is actually using.
+        if (status.running) {
+          setTrafficRate(status.ratePerSecond);
+          setTrafficDuration(status.durationSeconds);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (isUnsupported(err)) {
+          setTrafficUnavailable(true);
+          setTraffic(null);
+          return;
+        }
+        setTrafficError(err instanceof Error ? err.message : "Could not read live traffic status.");
+      });
+    return () => { cancelled = true; };
+  }, [refreshKey]);
+
+  // Poll the generator and quietly refresh the overview only while a run is
+  // active. Depending on the derived boolean (not the status object) keeps the
+  // slower overview timer from being reset every time the counts change.
+  useEffect(() => {
+    if (!trafficRunning) return;
+    let cancelled = false;
+    let statusInFlight = false;
+    let overviewInFlight = false;
+
+    const pollStatus = async () => {
+      if (statusInFlight) return;
+      statusInFlight = true;
+      try {
+        const status = await api.traffic();
+        if (cancelled) return;
+        setTraffic(status);
+        setTrafficUnavailable(false);
+        if (status.running) {
+          setTrafficRate(status.ratePerSecond);
+          setTrafficDuration(status.durationSeconds);
+        }
+        // Pick up the final checkouts as soon as the run finishes.
+        if (!status.running) void load({ quiet: true });
+      } catch (err) {
+        if (!cancelled && isUnsupported(err)) {
+          setTrafficUnavailable(true);
+          setTraffic(null);
+        }
+        // Other poll failures are transient; the next tick retries quietly.
+      } finally {
+        statusInFlight = false;
+      }
+    };
+
+    const refreshOverview = async () => {
+      if (overviewInFlight) return;
+      overviewInFlight = true;
+      try {
+        await load({ quiet: true });
+      } finally {
+        overviewInFlight = false;
+      }
+    };
+
+    const statusTimer = window.setInterval(() => { void pollStatus(); }, 2000);
+    const overviewTimer = window.setInterval(() => { void refreshOverview(); }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(statusTimer);
+      window.clearInterval(overviewTimer);
+    };
+  }, [load, trafficRunning]);
 
   async function runCheckout() {
     setRunning(true);
@@ -154,6 +257,70 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
     }
   }
 
+  async function runRefund() {
+    setRefundRunning(true);
+    setRefund(null);
+    setRefundError("");
+    try {
+      const result = await api.refund();
+      setRefund(result);
+      await load({ quiet: true });
+    } catch (err) {
+      setRefundError(
+        isUnsupported(err)
+          ? "Refunds are not available in this API build."
+          : err instanceof Error ? err.message : "Refund request failed.",
+      );
+    } finally {
+      setRefundRunning(false);
+    }
+  }
+
+  async function startTraffic() {
+    setTrafficBusy(true);
+    setTrafficError("");
+    try {
+      const status = await api.startTraffic(trafficRate, trafficDuration);
+      setTraffic(status);
+      setTrafficUnavailable(false);
+      // Let the first checkouts land in the background without blanking the page.
+      void load({ quiet: true });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setTrafficError("A run is already active");
+        try {
+          setTraffic(await api.traffic());
+          setTrafficUnavailable(false);
+        } catch {
+          // Keep the conflict message; the next status refresh can recover.
+        }
+      } else if (isUnsupported(err)) {
+        setTrafficUnavailable(true);
+      } else {
+        setTrafficError(err instanceof Error ? err.message : "Could not start live traffic.");
+      }
+    } finally {
+      setTrafficBusy(false);
+    }
+  }
+
+  async function stopTraffic() {
+    setTrafficBusy(true);
+    setTrafficError("");
+    try {
+      setTraffic(await api.stopTraffic());
+      void load({ quiet: true });
+    } catch (err) {
+      if (isUnsupported(err)) {
+        setTrafficUnavailable(true);
+      } else {
+        setTrafficError(err instanceof Error ? err.message : "Could not stop live traffic.");
+      }
+    } finally {
+      setTrafficBusy(false);
+    }
+  }
+
   async function saveConfig(next: DemoConfig) {
     const previous = config;
     setConfig(next);
@@ -172,13 +339,15 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   }
 
   if (loading) return <LoadingState label="Loading system overview" variant="overview" />;
-  if (error) return <ErrorState message={error} retry={load} />;
+  if (error) return <ErrorState message={error} retry={() => void load()} />;
 
   const traces = overview?.recentTraces || [];
   const errorCount = overview?.errorCount;
   const errorRate = overview?.errorRate;
   const selectedScenario = scenarios.find((scenario) => scenario.id === selectedScenarioId) ?? null;
   const demoBusy = scenarioRunning || seeding;
+  const trafficStopAt = traffic?.stopsAt ? clockTime(traffic.stopsAt) : "";
+  const refundFailed = Boolean(refund?.error) || refund?.success === false;
   const cards = [
     {
       label: "Total traces",
@@ -234,7 +403,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
           <div className="panel-header">
             <div>
               <h2>Service health</h2>
-              <p>Status from TCP reachability; checkout metrics appear once traffic is sampled.</p>
+              <p>Status from TCP reachability; sampled metrics appear once demo traffic is flowing.</p>
             </div>
             <Link to="/services" className="text-link">
               Open map <ArrowUpRight size={13} />
@@ -299,10 +468,48 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               </p>
             </div>
             <div className="checkout-action">
-              <button className="primary-button" onClick={runCheckout} disabled={running}>
-                <Play size={15} fill="currentColor" />
-                {running ? "Running checkout…" : "Run checkout"}
-              </button>
+              <div className="checkout-buttons">
+                <button className="primary-button" onClick={runCheckout} disabled={running}>
+                  <Play size={15} fill="currentColor" />
+                  {running ? "Running checkout…" : "Run checkout"}
+                </button>
+                <button
+                  className="secondary-button refund-button"
+                  onClick={() => void runRefund()}
+                  disabled={refundRunning}
+                  aria-describedby="refund-hint"
+                  title="Refund: API → gateway → order → payment. Honours the payment delay; ignores the payment failure flag."
+                >
+                  {refundRunning ? <LoaderCircle className="spin" size={14} /> : <Undo2 size={14} />}
+                  {refundRunning ? "Running refund…" : "Run refund"}
+                </button>
+              </div>
+              <span className="sr-only" id="refund-hint">
+                A short sequential trace through API, gateway, order and payment. Refunds honour
+                the payment delay but ignore the payment failure flag.
+              </span>
+              {refund && (
+                <div className={`checkout-result ${refundFailed ? "error" : "success"}`} role="status">
+                  <div className="checkout-result-title">
+                    {refundFailed ? <TriangleAlert size={14} /> : <CheckCircle2 size={14} />}
+                    <strong>{refundFailed ? "Refund failed" : "Refund completed"}</strong>
+                  </div>
+                  {refund.traceId && (
+                    <Link className="text-link" to={`/traces/${refund.traceId}`}>
+                      Open refund trace <ArrowUpRight size={12} />
+                    </Link>
+                  )}
+                  {refund.message && <span>{refund.message}</span>}
+                  {refund.error && <span>{refund.error}</span>}
+                  {refundFailed && !refund.error && !refund.message && <span>Refund failed.</span>}
+                </div>
+              )}
+              {refundError && (
+                <div className="controls-error refund-error" role="alert">
+                  <TriangleAlert size={13} />
+                  <span><strong>Refund failed.</strong> {refundError}</span>
+                </div>
+              )}
               {checkout && (
                 <div className={`checkout-result ${checkout.error ? "error" : "success"}`} role="status">
                   <div className="checkout-result-title">
@@ -372,6 +579,12 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
           </div>
 
           {selectedScenario && <p className="scenario-description">{selectedScenario.description}</p>}
+          {!scenarioRun && !demoBusy && !seedResult && !runError && !seedError && (
+            <p className="scenario-empty">
+              No run yet. A scenario captures a baseline and a faulted checkout, then links both
+              traces for comparison.
+            </p>
+          )}
 
           {scenariosError && (
             <div className="controls-error" role="alert">
@@ -407,6 +620,104 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
           )}
 
           {scenarioRun && <ScenarioResults run={scenarioRun} />}
+
+          <section className="live-traffic" aria-labelledby="live-traffic-heading">
+            <div className="live-traffic-row">
+              <div className="live-traffic-identity">
+                <h3 className="live-traffic-label" id="live-traffic-heading">Live traffic</h3>
+                {!trafficUnavailable && (
+                  <>
+                    <span className="live-traffic-state" role="status" aria-live="polite">
+                      <i
+                        className={`status-dot ${trafficRunning ? "ok live-traffic-pulse" : "neutral"}`}
+                        aria-hidden="true"
+                      />
+                      {trafficRunning ? "Running" : "Stopped"}
+                    </span>
+                    {traffic && (
+                      <span className="live-traffic-counts">
+                        <strong>{formatCount(traffic.generated)}</strong>{" "}generated
+                        <span className="live-traffic-separator" aria-hidden="true">·</span>
+                        <strong className={traffic.failed > 0 ? "is-error" : undefined}>
+                          {formatCount(traffic.failed)}
+                        </strong>{" "}failed
+                      </span>
+                    )}
+                    {trafficStopAt && (
+                      <span className="live-traffic-stop">
+                        {trafficRunning
+                          ? "Stops at"
+                          : (traffic?.generated ?? 0) > 0
+                            ? "Last run ended"
+                            : "Run window"}{" "}
+                        {trafficStopAt}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+              {!trafficUnavailable && (
+                <div className="live-traffic-controls">
+                  <label className="live-traffic-field">
+                    <span>Rate</span>
+                    <select
+                      value={trafficRate}
+                      disabled={trafficBusy || trafficRunning}
+                      onChange={(event) => setTrafficRate(Number(event.target.value))}
+                    >
+                      <option value={0.5}>0.5 / sec</option>
+                      <option value={1}>1 / sec</option>
+                      <option value={2}>2 / sec</option>
+                    </select>
+                  </label>
+                  <label className="live-traffic-field">
+                    <span>Duration</span>
+                    <select
+                      value={trafficDuration}
+                      disabled={trafficBusy || trafficRunning}
+                      onChange={(event) => setTrafficDuration(Number(event.target.value))}
+                    >
+                      <option value={30}>30 s</option>
+                      <option value={60}>60 s</option>
+                      <option value={300}>300 s</option>
+                    </select>
+                  </label>
+                  <button
+                    className={trafficRunning ? "secondary-button live-traffic-button" : "primary-button live-traffic-button"}
+                    onClick={() => void (trafficRunning ? stopTraffic() : startTraffic())}
+                    disabled={trafficBusy}
+                  >
+                    {trafficBusy
+                      ? <LoaderCircle className="spin" size={14} />
+                      : trafficRunning
+                        ? <Square size={13} fill="currentColor" />
+                        : <Play size={14} fill="currentColor" />}
+                    {trafficBusy ? (trafficRunning ? "Stopping…" : "Starting…") : trafficRunning ? "Stop" : "Start"}
+                  </button>
+                </div>
+              )}
+            </div>
+            {trafficUnavailable ? (
+              <p className="live-traffic-unavailable">Live traffic is not available in this API build</p>
+            ) : (
+              <p className="live-traffic-copy">
+                Sequential checkouts on a timer using the current simulator settings. Traces are
+                tagged <code>live · traffic</code>; status polling creates no spans.
+              </p>
+            )}
+            {trafficError && !trafficUnavailable && (
+              <div className="controls-error live-traffic-error" role="alert">
+                <TriangleAlert size={13} />
+                <span>{trafficError}</span>
+              </div>
+            )}
+            {traffic?.lastError && !trafficUnavailable && (
+              <div className="controls-error live-traffic-error" role="alert">
+                <TriangleAlert size={13} />
+                <span><strong>Last live checkout failed.</strong> {traffic.lastError}</span>
+              </div>
+            )}
+          </section>
         </div>
       </section>
 
@@ -464,7 +775,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               label="Auth delay"
               hint="Added to the auth span"
               value={config.auth.delayMs}
-              options={[0, 100, 500, 1500]}
+              options={[0, 100, 500, 1500, 3000]}
               disabled={saving}
               onChange={(value) => void saveConfig({ ...config, auth: { ...config.auth, delayMs: value } })}
             />
@@ -627,4 +938,14 @@ function ControlSelect({ label, hint, value, options, disabled, onChange }: {
       </select>
     </label>
   );
+}
+
+function isUnsupported(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 405);
+}
+
+function clockTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }

@@ -1,0 +1,191 @@
+/* Live traffic, refund and empty-lab hints for the overview. Dark theme only. */
+
+.scenario-empty {
+  padding: 14px 0 2px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.live-traffic {
+  display: grid;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.live-traffic-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.live-traffic-identity {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.live-traffic-label {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.live-traffic-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.live-traffic-counts,
+.live-traffic-stop {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-traffic-counts strong {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.live-traffic-counts strong.is-error { color: #f6a1a8; }
+
+.live-traffic-separator {
+  margin: 0 5px;
+  color: var(--faint);
+}
+
+.live-traffic-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.live-traffic-field {
+  display: grid;
+  gap: 4px;
+}
+
+.live-traffic-field > span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 550;
+}
+
+.live-traffic-field select {
+  height: 32px;
+  min-width: 92px;
+}
+
+.primary-button.live-traffic-button {
+  width: auto;
+  height: 32px;
+  min-width: 92px;
+  padding: 0 14px;
+  font-size: 11.5px;
+  box-shadow: 0 5px 14px rgba(92, 200, 232, 0.12);
+}
+
+.secondary-button.live-traffic-button {
+  height: 32px;
+  margin-top: 0;
+  padding: 0 14px;
+  font-size: 11.5px;
+}
+
+.live-traffic-button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.live-traffic-copy {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.live-traffic-copy code {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.live-traffic-unavailable {
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.controls-error.live-traffic-error,
+.controls-error.refund-error {
+  margin-top: 0;
+}
+
+/* A quiet ring while the generator is running; motion is opt-out. */
+.live-traffic-pulse {
+  animation: live-traffic-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes live-traffic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(92, 200, 232, 0); }
+  45% { box-shadow: 0 0 0 4px rgba(92, 200, 232, 0.14); }
+}
+
+/* Refund action sits beside checkout, then stacks on narrow screens. */
+.checkout-buttons {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.checkout-buttons .primary-button {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.secondary-button.refund-button {
+  flex: 0 0 auto;
+  height: 40px;
+  margin-top: 0;
+  padding: 0 13px;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .checkout-buttons { flex-direction: column; }
+  .checkout-buttons .refund-button {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .live-traffic-controls { width: 100%; }
+  .live-traffic-field { flex: 1 1 100px; }
+  .live-traffic-field select { width: 100%; }
+  .primary-button.live-traffic-button,
+  .secondary-button.live-traffic-button {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-traffic-pulse { animation: none; }
+}
