@@ -53,7 +53,13 @@ func main() {
 		})
 	})
 
-	handler := otelhttp.NewHandler(mux, "auth.server")
+	handler := otelhttp.NewHandler(
+		mux,
+		"auth.server",
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/health" && r.URL.Path != "/config"
+		}),
+	)
 
 	fmt.Println("Auth Service running on :8081")
 

@@ -144,7 +144,13 @@ func main() {
 		})
 	})
 
-	handler := otelhttp.NewHandler(mux, "gateway.server")
+	handler := otelhttp.NewHandler(
+		mux,
+		"gateway.server",
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/health" && r.URL.Path != "/config"
+		}),
+	)
 
 	fmt.Println("Gateway running on :8080")
 

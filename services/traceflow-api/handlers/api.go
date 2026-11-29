@@ -249,7 +249,11 @@ func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 	}
 	summaries := make([]models.TraceSummary, 0, len(found))
 	for _, item := range found {
-		summaries = append(summaries, jaeger.Summarize(item))
+		summary := jaeger.Summarize(item)
+		if !isCheckoutTrace(summary) {
+			continue
+		}
+		summaries = append(summaries, summary)
 	}
 	writeJSON(w, http.StatusOK, summaries)
 }
@@ -290,6 +294,9 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 	errorCount := 0
 	for _, item := range found {
 		summary := jaeger.Summarize(item)
+		if !isCheckoutTrace(summary) {
+			continue
+		}
 		summaries = append(summaries, summary)
 		durationTotal += summary.DurationMs
 		if summary.HasError {
@@ -297,7 +304,9 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sampleCount := len(summaries)
-	partial := sampleCount == overviewTraceLimit
+	// The upstream query is capped, so a full page may hide additional
+	// checkout traces even when few of the returned traces were checkout.
+	partial := len(found) == overviewTraceLimit
 
 	result := models.Overview{
 		ServiceCount:   len(names),

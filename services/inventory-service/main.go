@@ -109,7 +109,13 @@ func main() {
 		}
 	})
 
-	handler := otelhttp.NewHandler(mux, "inventory.server")
+	handler := otelhttp.NewHandler(
+		mux,
+		"inventory.server",
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/health" && r.URL.Path != "/config"
+		}),
+	)
 
 	fmt.Println("Inventory Service running on :8084")
 

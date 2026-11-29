@@ -168,14 +168,20 @@ func main() {
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":  "confirmed",
-			"orderId": fmt.Sprintf("ORD-%d", time.Now().UnixMilli()),
-			"payment": map[string]string{"status": "charged"},
+			"status":    "confirmed",
+			"orderId":   fmt.Sprintf("ORD-%d", time.Now().UnixMilli()),
+			"payment":   map[string]string{"status": "charged"},
 			"inventory": map[string]string{"status": "reserved"},
 		})
 	})
 
-	handler := otelhttp.NewHandler(mux, "order.server")
+	handler := otelhttp.NewHandler(
+		mux,
+		"order.server",
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/health" && r.URL.Path != "/config"
+		}),
+	)
 
 	fmt.Println("Order Service running on :8082")
 

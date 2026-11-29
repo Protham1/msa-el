@@ -56,6 +56,26 @@ func newTestAPI(t *testing.T, traces *fakeTraceSource, statuses fakeStatuses) *A
 	}
 }
 
+func fakeTrace(traceID, service, operation string, durationMs float64, failed bool) models.TraceDetail {
+	status := models.SpanStatusOK
+	if failed {
+		status = models.SpanStatusError
+	}
+	return models.TraceDetail{
+		TraceID:    traceID,
+		DurationMs: durationMs,
+		StartTime:  "2026-11-29T12:00:00Z",
+		Spans: []models.Span{{
+			SpanID:            "1",
+			ServiceName:       service,
+			OperationName:     operation,
+			StartTimeUnixNano: "1000000000",
+			DurationMs:        durationMs,
+			Status:            status,
+		}},
+	}
+}
+
 func decodeNodes(t *testing.T, recorder *httptest.ResponseRecorder) []models.ServiceNode {
 	t.Helper()
 	var nodes []models.ServiceNode
@@ -286,6 +306,87 @@ func TestServiceTargetsNormalizesURLsAndRequiresPorts(t *testing.T) {
 	}
 	if _, _, err := serviceTargets(ServiceURLs{}); err == nil {
 		t.Errorf("serviceTargets() accepted empty URLs")
+	}
+}
+
+func TestOverviewComputesMetricsFromCheckoutTracesOnly(t *testing.T) {
+	api := newTestAPI(t, &fakeTraceSource{
+		services: []string{"gateway", "jaeger"},
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "gateway", "POST /checkout", 100, false),
+			fakeTrace("2222222222222222", "gateway", "POST /checkout", 200, true),
+			fakeTrace("3333333333333333", "gateway", "GET /health", 900, false),
+			fakeTrace("4444444444444444", "traceflow-api", "PUT /api/demo/config", 900, true),
+		},
+	}, fakeStatuses{})
+
+	recorder := httptest.NewRecorder()
+	api.overview(recorder, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	var overview models.Overview
+	if err := json.Unmarshal(recorder.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+
+	if overview.SampleCount != 2 {
+		t.Errorf("sampleCount = %d, want 2 checkout traces", overview.SampleCount)
+	}
+	if overview.TotalTraces == nil || *overview.TotalTraces != 2 {
+		t.Errorf("totalTraces = %v, want 2", overview.TotalTraces)
+	}
+	if overview.AverageDurationMs == nil || *overview.AverageDurationMs != 150 {
+		t.Errorf("averageDurationMs = %v, want 150", overview.AverageDurationMs)
+	}
+	if overview.ErrorCount == nil || *overview.ErrorCount != 1 {
+		t.Errorf("errorCount = %v, want 1", overview.ErrorCount)
+	}
+	if overview.ErrorRate == nil || *overview.ErrorRate != 0.5 {
+		t.Errorf("errorRate = %v, want 0.5", overview.ErrorRate)
+	}
+	if overview.MetricsPartial {
+		t.Errorf("metricsPartial = true, want false")
+	}
+	if len(overview.RecentTraces) != 2 {
+		t.Fatalf("len(recentTraces) = %d, want 2", len(overview.RecentTraces))
+	}
+	for _, summary := range overview.RecentTraces {
+		if !isCheckoutTrace(summary) {
+			t.Errorf("non-checkout trace returned: %+v", summary)
+		}
+	}
+}
+
+func TestTracesReturnsOnlyCheckoutTraces(t *testing.T) {
+	api := newTestAPI(t, &fakeTraceSource{
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "traceflow-api", "POST /api/demo/checkout", 120, false),
+			fakeTrace("2222222222222222", "gateway", "POST /checkout", 80, false),
+			fakeTrace("3333333333333333", "gateway", "GET /health", 10, false),
+			fakeTrace("4444444444444444", "traceflow-api", "PUT /api/demo/config", 10, false),
+			fakeTrace("5555555555555555", "payment-service", "POST /charge", 10, false),
+		},
+	}, fakeStatuses{})
+
+	recorder := httptest.NewRecorder()
+	api.traces(recorder, httptest.NewRequest(http.MethodGet, "/api/traces", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	var summaries []models.TraceSummary
+	if err := json.Unmarshal(recorder.Body.Bytes(), &summaries); err != nil {
+		t.Fatalf("decode traces: %v", err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("len(traces) = %d, want 2 checkout traces: %+v", len(summaries), summaries)
+	}
+	for _, summary := range summaries {
+		if !isCheckoutTrace(summary) {
+			t.Errorf("non-checkout trace returned: %+v", summary)
+		}
 	}
 }
 

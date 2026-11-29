@@ -18,9 +18,9 @@ import (
 )
 
 var (
-	mu           sync.RWMutex
-	delayMs      int
-	failureOn    bool
+	mu        sync.RWMutex
+	delayMs   int
+	failureOn bool
 )
 
 func init() {
@@ -81,7 +81,7 @@ func main() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{
-				"error":  "payment_failed",
+				"error":   "payment_failed",
 				"message": "payment processing failed (simulated)",
 			})
 			return
@@ -134,7 +134,13 @@ func main() {
 		}
 	})
 
-	handler := otelhttp.NewHandler(mux, "payment.server")
+	handler := otelhttp.NewHandler(
+		mux,
+		"payment.server",
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/health" && r.URL.Path != "/config"
+		}),
+	)
 
 	fmt.Println("Payment Service running on :8083")
 
