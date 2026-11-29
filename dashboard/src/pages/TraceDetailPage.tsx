@@ -29,6 +29,7 @@ import {
   serviceColors,
   shortTraceId,
 } from "../lib/format";
+import { traceMeta } from "../lib/traceMeta";
 
 interface Props {
   refreshKey: number;
@@ -166,6 +167,7 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
   const colors = serviceColors(services);
   const traceStart = spans.length ? Math.min(...spans.map(startNano)) : 0;
   const traceDuration = trace.durationMs > 0 ? trace.durationMs : 1;
+  const meta = traceMeta(trace);
 
   async function copyTraceId() {
     let success = false;
@@ -211,7 +213,17 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
             </span>
           )}
         </div>
-        <span className="trace-started">Started {absoluteTime(trace.startTime)}</span>
+        <span className="trace-started">
+          {meta.scenario && (
+            <span
+              className="scenario-tag trace-meta-tag"
+              title={`Scenario ${meta.scenario}${meta.phase ? `, phase ${meta.phase}` : ""}`}
+            >
+              {meta.scenario}{meta.phase ? ` · ${meta.phase}` : ""}
+            </span>
+          )}
+          <span>Started {absoluteTime(trace.startTime)}</span>
+        </span>
       </div>
 
       <section className="detail-metrics" aria-label="Trace metrics">

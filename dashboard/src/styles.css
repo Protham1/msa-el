@@ -945,7 +945,16 @@ a.secondary-button { text-decoration: none; }
   font-size: 10px;
   white-space: nowrap;
 }
-.trace-started { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+.trace-started {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.trace-meta-tag { margin-right: 0; font-size: 9.5px; }
 .detail-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
 .detail-metric {
   min-height: 82px;
@@ -1464,10 +1473,14 @@ a.secondary-button { text-decoration: none; }
 .compare-side { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .compare-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .compare-side-label {
+  min-width: 0;
+  max-width: 100%;
   color: var(--faint);
   font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   text-transform: uppercase;
 }
 .compare-trace-id {

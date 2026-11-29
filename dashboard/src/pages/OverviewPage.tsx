@@ -185,7 +185,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
       value: overview?.totalTraces != null ? formatCount(overview.totalTraces) : "—",
       meta: overview?.metricsPartial
         ? `Partial sample · ${formatCount(overview.sampleCount)} checkout traces`
-        : "Retained in Jaeger",
+        : "Checkout traces · 24h",
       icon: Activity,
       tone: "accent",
     },

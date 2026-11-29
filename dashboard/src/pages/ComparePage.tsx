@@ -13,6 +13,7 @@ import type { Span, TraceDetail } from "../types/tracing";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { computeBottleneck } from "../lib/bottleneck";
 import { displayServiceName, formatCount, formatMs, serviceColors } from "../lib/format";
+import { humanizeScenario, traceMeta } from "../lib/traceMeta";
 
 interface Props {
   refreshKey: number;
@@ -348,10 +349,12 @@ function TraceSide({ side, trace, error }: {
   trace: TraceDetail | null;
   error?: string;
 }) {
+  const label = sideLabel(side, trace);
+
   return (
     <article className="compare-side">
       <div className="compare-side-head">
-        <span className="compare-side-label">{side}</span>
+        <span className="compare-side-label">{label}</span>
         {trace && (
           <Link className="text-link" to={`/traces/${trace.traceId}`}>
             Open trace <ArrowUpRight size={12} />
@@ -374,6 +377,16 @@ function TraceSide({ side, trace, error }: {
       )}
     </article>
   );
+}
+
+// Scenario runs tag the baseline/fault phase, which is what makes the two
+// sides meaningful. Fall back to the scenario id, then to the plain side name.
+function sideLabel(side: "Left" | "Right", trace: TraceDetail | null): string {
+  const prefix = side.toUpperCase();
+  if (!trace) return prefix;
+  const { scenario, phase } = traceMeta(trace);
+  const descriptor = humanizeScenario(phase || scenario);
+  return descriptor ? `${prefix} · ${descriptor}` : prefix;
 }
 
 function TraceFacts({ trace }: { trace: TraceDetail }) {
