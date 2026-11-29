@@ -1481,7 +1481,6 @@ a.secondary-button { text-decoration: none; }
   letter-spacing: 0.08em;
   line-height: 1.35;
   overflow-wrap: anywhere;
-  text-transform: uppercase;
 }
 .compare-trace-id {
   display: block;
