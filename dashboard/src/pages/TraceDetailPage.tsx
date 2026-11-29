@@ -360,7 +360,7 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
                 Critical path
               </button>
               <span className="span-search-count" aria-live="polite">
-                {searchActive ? pluralize(matchedIds.size, "match") : ""}
+                {searchActive ? pluralize(matchedIds.size, "match", "matches") : ""}
               </span>
             </div>
             <div className="waterfall-legend" aria-label="Service colors">
