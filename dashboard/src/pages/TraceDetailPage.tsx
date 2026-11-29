@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import "../styles/detail.css";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   ArrowLeft,
   Check,
@@ -7,17 +17,23 @@ import {
   CircleAlert,
   Clock3,
   Copy,
+  ExternalLink,
+  GitBranch,
   Info,
   Layers,
   LoaderCircle,
   Network,
+  Search,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import type { DemoConfig, Span, TraceDetail } from "../types/tracing";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { computeBottleneck } from "../lib/bottleneck";
+import { copyText } from "../lib/clipboard";
+import { computeCriticalPath } from "../lib/criticalPath";
 import { computeFindings, type Finding } from "../lib/findings";
 import {
   absoluteTime,
@@ -29,6 +45,7 @@ import {
   serviceColors,
   shortTraceId,
 } from "../lib/format";
+import { spanMatchesQuery, withAncestorIds } from "../lib/spanSearch";
 import { traceMeta } from "../lib/traceMeta";
 
 interface Props {
@@ -57,12 +74,16 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
   const [errorTitle, setErrorTitle] = useState("TraceFlow API unavailable");
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [collecting, setCollecting] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [spanQuery, setSpanQuery] = useState("");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
+  const [showCriticalPath, setShowCriticalPath] = useState(false);
+  const traceIdCopy = useCopyFeedback();
+  const traceJsonCopy = useCopyFeedback();
+  const spanCopy = useCopyFeedback();
+  const spanSearchInput = useRef<HTMLInputElement>(null);
   const refreshTimers = useRef<number[]>([]);
   const scheduledRefreshFor = useRef("");
   const loadGeneration = useRef(0);
-  const copyTimer = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     const generation = ++loadGeneration.current;
@@ -122,10 +143,6 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
     scheduledRefreshFor.current = "";
   }, [traceId]);
 
-  useEffect(() => () => {
-    if (copyTimer.current) window.clearTimeout(copyTimer.current);
-  }, []);
-
   useEffect(() => {
     if (!trace || trace.traceId !== traceId || !isRecentTrace(trace.startTime)) return;
     // One round of refetches per trace, even if a later batch shifts startTime.
@@ -168,33 +185,17 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
   const traceStart = spans.length ? Math.min(...spans.map(startNano)) : 0;
   const traceDuration = trace.durationMs > 0 ? trace.durationMs : 1;
   const meta = traceMeta(trace);
+  const criticalPath = showCriticalPath ? new Set(computeCriticalPath(spans)) : null;
+  const jaegerUrl = `http://localhost:16686/trace/${encodeURIComponent(traceId)}`;
+  const activeQuery = spanQuery.trim();
+  const searchActive = activeQuery.length > 0;
+  const matchedIds = new Set(
+    searchActive ? spans.filter((span) => spanMatchesQuery(span, activeQuery)).map((span) => span.spanId) : [],
+  );
+  const visibleIds = searchActive ? withAncestorIds(spans, matchedIds) : null;
 
-  async function copyTraceId() {
-    let success = false;
-    try {
-      await navigator.clipboard.writeText(traceId);
-      success = true;
-    } catch {
-      // Some browsers deny the async clipboard; fall back to a temporary selection.
-      const textarea = document.createElement("textarea");
-      textarea.value = traceId;
-      textarea.setAttribute("readonly", "");
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      document.body.appendChild(textarea);
-      textarea.select();
-      try {
-        success = document.execCommand("copy");
-      } catch {
-        success = false;
-      }
-      document.body.removeChild(textarea);
-    }
-
-    if (!success) return;
-    setCopied(true);
-    if (copyTimer.current) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+  function copyTraceId() {
+    void traceIdCopy.copy(traceId);
   }
 
   return (
@@ -204,8 +205,8 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
           <Link to="/traces"><ArrowLeft size={14} /> Traces</Link>
           <span className="crumb-divider">/</span>
           <span className="mono trace-id-full" title={traceId}>{traceId}</span>
-          <button className="copy-button" onClick={copyTraceId} title={copied ? "Copied" : "Copy trace ID"} aria-label={copied ? "Trace ID copied" : "Copy trace ID"}>
-            {copied ? <Check size={13} /> : <Copy size={13} />}
+          <button className="copy-button" onClick={copyTraceId} title={traceIdCopy.copied ? "Copied" : "Copy trace ID"} aria-label={traceIdCopy.copied ? "Trace ID copied" : "Copy trace ID"}>
+            {traceIdCopy.copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
           {collecting && (
             <span className="collecting-badge" title="Spans are still being exported by the services" aria-live="polite">
@@ -213,17 +214,39 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
             </span>
           )}
         </div>
-        <span className="trace-started">
-          {meta.scenario && (
-            <span
-              className="scenario-tag trace-meta-tag"
-              title={`Scenario ${meta.scenario}${meta.phase ? `, phase ${meta.phase}` : ""}`}
-            >
-              {meta.scenario}{meta.phase ? ` · ${meta.phase}` : ""}
-            </span>
-          )}
-          <span>Started {absoluteTime(trace.startTime)}</span>
-        </span>
+        <div className="trace-heading-meta">
+          <span className="trace-started">
+            {meta.scenario && (
+              <span
+                className="scenario-tag trace-meta-tag"
+                title={`Scenario ${meta.scenario}${meta.phase ? `, phase ${meta.phase}` : ""}`}
+              >
+                {meta.scenario}{meta.phase ? ` · ${meta.phase}` : ""}
+              </span>
+            )}
+            <span>Started {absoluteTime(trace.startTime)}</span>
+          </span>
+          <button
+            type="button"
+            className={`copy-action ${traceJsonCopy.copied ? "is-copied" : ""}`}
+            onClick={() => void traceJsonCopy.copy(JSON.stringify(trace, null, 2))}
+            title={traceJsonCopy.copied ? "Copied trace JSON" : "Copy trace JSON"}
+            aria-label={traceJsonCopy.copied ? "Trace JSON copied" : "Copy trace JSON"}
+          >
+            {traceJsonCopy.copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            <span>{traceJsonCopy.copied ? "Copied" : "Copy JSON"}</span>
+          </button>
+          <a
+            className="jaeger-link"
+            href={jaegerUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open trace ${traceId} in Jaeger (opens in a new tab)`}
+            title="Open this trace in Jaeger"
+          >
+            Open in Jaeger <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        </div>
       </div>
 
       <section className="detail-metrics" aria-label="Trace metrics">
@@ -286,10 +309,59 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
 
       <div className="detail-grid">
         <section className="panel waterfall-panel">
-          <div className="panel-header">
+          <div className="panel-header waterfall-header">
             <div>
               <h2>Span waterfall</h2>
               <p>{pluralize(spans.length, "span")} ordered by start time.</p>
+            </div>
+            <div className="waterfall-tools">
+              <div className="span-search">
+                <Search size={13} aria-hidden="true" />
+                <input
+                  type="search"
+                  ref={spanSearchInput}
+                  value={spanQuery}
+                  onChange={(event) => setSpanQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && spanQuery) {
+                      event.preventDefault();
+                      setSpanQuery("");
+                    }
+                  }}
+                  placeholder="Find span, service, attribute"
+                  aria-label="Find span, service, attribute"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {spanQuery && (
+                  <button
+                    type="button"
+                    className="clear-button"
+                    aria-label="Clear span search"
+                    title="Clear span search"
+                    onClick={() => {
+                      setSpanQuery("");
+                      spanSearchInput.current?.focus();
+                    }}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="critical-path-toggle"
+                aria-pressed={showCriticalPath}
+                aria-controls={spans.length > 0 ? "trace-waterfall" : undefined}
+                onClick={() => setShowCriticalPath((value) => !value)}
+                title="Highlight the chain of spans that explains the trace's wall time"
+              >
+                <GitBranch size={13} aria-hidden="true" />
+                Critical path
+              </button>
+              <span className="span-search-count" aria-live="polite">
+                {searchActive ? pluralize(matchedIds.size, "match") : ""}
+              </span>
             </div>
             <div className="waterfall-legend" aria-label="Service colors">
               {[...colors].map(([name, color]) => (
@@ -298,7 +370,7 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
             </div>
           </div>
           {spans.length === 0 ? <EmptyState title="No spans" /> : (
-            <div className="waterfall">
+            <div className="waterfall" id="trace-waterfall" onKeyDown={handleWaterfallKeyDown}>
               <div className="waterfall-axis" aria-hidden="true">
                 <span />
                 <div className="waterfall-axis-track">
@@ -318,13 +390,22 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
                 const offset = Math.min(100, Math.max(0, ((startNano(span) - traceStart) / 1_000_000 / traceDuration) * 100));
                 const width = Math.min(100 - offset, Math.max(0.6, (span.durationMs / traceDuration) * 100));
                 const color = colors.get(span.serviceName) || "var(--accent)";
+                const onCriticalPath = criticalPath?.has(span.spanId) ?? false;
+                const dimmed = searchActive && !matchedIds.has(span.spanId);
+                const rowClasses = [
+                  "waterfall-row",
+                  selected?.spanId === span.spanId ? "selected" : "",
+                  onCriticalPath ? "on-critical" : "",
+                  criticalPath && !onCriticalPath ? "off-critical" : "",
+                  dimmed ? "is-search-dim" : "",
+                ].filter(Boolean).join(" ");
                 return (
                   <button
-                    className={`waterfall-row ${selected?.spanId === span.spanId ? "selected" : ""}`}
+                    className={rowClasses}
                     key={span.spanId}
                     onClick={() => setSelected(span)}
                     aria-pressed={selected?.spanId === span.spanId}
-                    aria-label={`${span.operationName} on ${span.serviceName}, ${formatMs(span.durationMs)} milliseconds`}
+                    aria-label={`${span.operationName} on ${span.serviceName}, ${formatMs(span.durationMs)} milliseconds${onCriticalPath ? ", on the critical path" : ""}`}
                   >
                     <div className="waterfall-label">
                       <i className="service-dot" style={{ background: color }} />
@@ -348,7 +429,21 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
         </section>
 
         <section className="panel span-panel">
-          <div className="panel-header"><div><h2>Span details</h2><p>Selected span attributes and events.</p></div></div>
+          <div className="panel-header span-panel-header">
+            <div><h2>Span details</h2><p>Selected span attributes and events.</p></div>
+            {selected && (
+              <button
+                type="button"
+                className={`copy-action ${spanCopy.copied ? "is-copied" : ""}`}
+                onClick={() => void spanCopy.copy(JSON.stringify(selected, null, 2))}
+                title={spanCopy.copied ? "Copied span JSON" : "Copy span JSON"}
+                aria-label={spanCopy.copied ? "Span JSON copied" : "Copy span JSON"}
+              >
+                {spanCopy.copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                <span>{spanCopy.copied ? "Copied" : "Copy span"}</span>
+              </button>
+            )}
+          </div>
           {selected ? (
             <div className="span-details">
               <div className="detail-name">
@@ -406,8 +501,24 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
       </div>
 
       <section className="panel tree-panel">
-        <div className="panel-header"><div><h2>Span tree</h2><p>Call hierarchy; use the chevrons to collapse branches.</p></div></div>
-        <SpanTree spans={spans} colors={colors} selectedId={selected?.spanId} onSelect={setSelected} />
+        <div className="panel-header">
+          <div>
+            <h2>Span tree</h2>
+            <p>
+              {searchActive
+                ? "Matching spans and their ancestors; clear the search to collapse branches."
+                : "Call hierarchy; use the chevrons to collapse branches."}
+            </p>
+          </div>
+        </div>
+        <SpanTree
+          spans={spans}
+          colors={colors}
+          selectedId={selected?.spanId}
+          onSelect={setSelected}
+          visibleIds={visibleIds}
+          searchQuery={activeQuery}
+        />
       </section>
     </div>
   );
@@ -432,13 +543,16 @@ function InspectorTabButton({ tab, current, onSelect, count, children }: {
   );
 }
 
-function SpanTree({ spans, colors, selectedId, onSelect }: {
+function SpanTree({ spans, colors, selectedId, onSelect, visibleIds, searchQuery }: {
   spans: Span[];
   colors: Map<string, string>;
   selectedId?: string;
   onSelect: (span: Span) => void;
+  visibleIds: Set<string> | null;
+  searchQuery: string;
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const searching = visibleIds !== null;
 
   const children = useMemo(() => {
     const map = new Map<string, Span[]>();
@@ -458,17 +572,22 @@ function SpanTree({ spans, colors, selectedId, onSelect }: {
     });
   }
 
-  function render(span: Span, depth: number): JSX.Element {
+  function render(span: Span, depth: number): JSX.Element | null {
+    // While searching, unrelated branches disappear but ancestors of a match
+    // stay in place so the remaining tree keeps its shape.
+    if (visibleIds && !visibleIds.has(span.spanId)) return null;
+
     const nested = children.get(span.spanId) || [];
-    const isCollapsed = collapsed.has(span.spanId);
+    const isCollapsed = !searching && collapsed.has(span.spanId);
     return (
       <div className="tree-node" key={span.spanId}>
         <div className={`tree-row ${selectedId === span.spanId ? "selected" : ""}`} style={{ paddingLeft: `${10 + depth * 18}px` }}>
           <button
             className="tree-toggle"
             onClick={() => toggle(span.spanId)}
-            disabled={nested.length === 0}
-            aria-label={nested.length ? `${isCollapsed ? "Expand" : "Collapse"} ${span.operationName}` : undefined}
+            disabled={nested.length === 0 || searching}
+            title={searching && nested.length > 0 ? "Branches stay open while searching" : undefined}
+            aria-label={nested.length && !searching ? `${isCollapsed ? "Expand" : "Collapse"} ${span.operationName}` : undefined}
           >
             {nested.length ? (isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />) : <span className="tree-spacer" />}
           </button>
@@ -484,8 +603,58 @@ function SpanTree({ spans, colors, selectedId, onSelect }: {
     );
   }
 
+  if (searching && visibleIds.size === 0) {
+    return (
+      <div className="span-tree">
+        <div className="span-tree-empty" role="status">
+          <strong>No spans match</strong>
+          <span>Nothing in this trace matches “{searchQuery}”.</span>
+        </div>
+      </div>
+    );
+  }
+
   const roots = children.get("__root") || spans.filter((span) => !span.parentSpanId);
   return roots.length ? <div className="span-tree">{roots.map((root) => render(root, 0))}</div> : <EmptyState title="No hierarchy available" />;
+}
+
+function handleWaterfallKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+
+  const target = event.target;
+  if (!(target instanceof Element) || !target.classList.contains("waterfall-row")) return;
+
+  const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button.waterfall-row"));
+  const index = rows.indexOf(target as HTMLButtonElement);
+  if (index < 0) return;
+
+  // Move focus only: Enter and Space still select through the native button.
+  event.preventDefault();
+  const nextIndex = event.key === "ArrowDown"
+    ? Math.min(rows.length - 1, index + 1)
+    : Math.max(0, index - 1);
+  rows[nextIndex]?.focus();
+}
+
+function useCopyFeedback(resetMs = 1600) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current);
+  }, []);
+
+  const copy = useCallback(async (text: string) => {
+    const success = await copyText(text);
+    if (!success) return false;
+
+    setCopied(true);
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), resetMs);
+    return true;
+  }, [resetMs]);
+
+  return { copied, copy };
 }
 
 function DetailMetric({ label, value, icon, error }: { label: string; value: string; icon: ReactNode; error?: boolean }) {

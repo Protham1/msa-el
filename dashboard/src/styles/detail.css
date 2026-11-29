@@ -1,0 +1,259 @@
+/* ==========================================================================
+   Trace detail extras (dark theme)
+   Imported only by TraceDetailPage. Covers the trace heading actions, span
+   search, critical-path highlighting and the filtered span-tree empty state.
+   ========================================================================== */
+
+/* Trace heading: started time, JSON copy and the Jaeger deep link */
+
+.trace-heading-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px 10px;
+}
+
+.jaeger-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+.jaeger-link svg { color: var(--faint); transition: color 140ms ease; }
+.jaeger-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+.jaeger-link:hover svg { color: var(--accent); }
+
+/* Copy JSON / Copy span: small dark actions with independent feedback */
+
+.copy-action {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.copy-action:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.copy-action.is-copied {
+  border-color: rgba(79, 209, 161, 0.28);
+  background: rgba(79, 209, 161, 0.07);
+  color: #8fe6c2;
+}
+.copy-action svg { flex: 0 0 auto; }
+
+/* Waterfall header: title, search, critical-path toggle, match count, legend */
+
+.waterfall-header {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.waterfall-header > div:first-child {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.waterfall-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+@media (max-width: 1080px) {
+  .waterfall-tools { flex-wrap: wrap; }
+}
+.waterfall-header .waterfall-legend {
+  flex: 1 1 100%;
+  max-width: 100%;
+  justify-content: flex-start;
+  gap: 5px 12px;
+}
+
+.span-search {
+  height: 30px;
+  flex: 0 1 200px;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--faint);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.span-search:focus-within {
+  border-color: rgba(92, 200, 232, 0.4);
+  box-shadow: 0 0 0 3px rgba(92, 200, 232, 0.08);
+}
+.span-search input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  appearance: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+}
+.span-search input::placeholder { color: var(--faint); }
+.span-search input::-webkit-search-cancel-button,
+.span-search input::-webkit-search-decoration {
+  display: none;
+}
+.span-search .clear-button { width: 18px; height: 18px; }
+
+.span-search-count {
+  color: var(--accent-strong);
+  font-size: 10.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.span-search-count:empty { display: none; }
+
+.critical-path-toggle {
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.critical-path-toggle:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.critical-path-toggle[aria-pressed="true"] {
+  border-color: rgba(92, 200, 232, 0.38);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.critical-path-toggle[aria-pressed="true"] svg { color: var(--accent); }
+
+/* Critical path: accent text, underline, ringed dot and a diamond on duration.
+   No side stripes, and row heights stay untouched. */
+
+.waterfall-row.on-critical .waterfall-label strong {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-decoration-color: rgba(92, 200, 232, 0.65);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.waterfall-row.on-critical .service-dot {
+  outline: 1px solid rgba(92, 200, 232, 0.55);
+  outline-offset: 2px;
+}
+.waterfall-row.on-critical > b::before {
+  content: "◆";
+  margin-right: 6px;
+  color: var(--accent);
+  font-size: 8px;
+  vertical-align: 1px;
+}
+
+.waterfall-row.off-critical { opacity: 0.72; }
+.waterfall-row.off-critical:hover,
+.waterfall-row.off-critical:focus,
+.waterfall-row.off-critical:focus-visible,
+.waterfall-row.off-critical.selected { opacity: 1; }
+
+/* Search dims non-matching rows in place; hover, focus or selection restores
+   the row without moving anything. */
+
+.waterfall-row.is-search-dim { opacity: 0.35; }
+.waterfall-row.is-search-dim:hover,
+.waterfall-row.is-search-dim:focus,
+.waterfall-row.is-search-dim:focus-visible,
+.waterfall-row.is-search-dim.selected { opacity: 1; }
+
+.waterfall-row.off-critical,
+.waterfall-row.is-search-dim {
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+/* Span details header: let the copy action wrap below the title if needed */
+
+.span-panel-header { flex-wrap: wrap; }
+.span-panel-header > div:first-child {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+/* Span tree search: the empty result sits where the rows would be */
+
+.span-tree-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 30px 18px;
+  text-align: center;
+}
+.span-tree-empty strong {
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.span-tree-empty span {
+  max-width: 440px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* Narrow screens: the new heading and waterfall tools wrap instead of squeeze */
+
+@media (max-width: 760px) {
+  .trace-heading-meta { justify-content: flex-start; }
+  .waterfall-header > div:first-child { flex-basis: 100%; }
+  .waterfall-tools {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .span-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}
