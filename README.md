@@ -22,6 +22,21 @@ across all of them.
 - The difference between trace-derived telemetry and a live reachability probe.
 - Jaeger v2 persistence with Badger, plus the sampling and export limits of a demo.
 
+## Screenshots
+
+| Overview | Scenario lab |
+| --- | --- |
+| ![Overview with metrics, service health, and recent traces](docs/screenshots/overview.png) | ![Scenario lab with a baseline and fault run](docs/screenshots/scenario-lab.png) |
+
+| Compare runs | Service map |
+| --- | --- |
+| ![Side-by-side trace comparison](docs/screenshots/compare.png) | ![Service map with sampled metrics](docs/screenshots/service-map.png) |
+
+<img src="docs/screenshots/trace-detail.png" alt="Trace detail with bottleneck, findings, waterfall, inspector, and span tree" width="900" />
+
+These captures are from the Compose stack with seeded traffic and a `slow-payment`
+scenario. Run the same scenario to reproduce them.
+
 ## Architecture
 
 ```text
