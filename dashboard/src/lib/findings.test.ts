@@ -209,6 +209,64 @@ describe("computeFindings", () => {
     expect(findings.some((finding) => finding.id === "root-self-time")).toBe(false);
   });
 
+  it("uses the four-service refund shape for a partial refund trace", () => {
+    const spans = [
+      makeSpan({ id: "root", durationMs: 100, service: "traceflow-api", operation: "demo.refund" }),
+      makeSpan({ id: "api-client", parentId: "root", startMs: 1, durationMs: 98, service: "traceflow-api", operation: "POST /refund" }),
+      makeSpan({ id: "gateway", parentId: "api-client", startMs: 2, durationMs: 96, service: "gateway", operation: "POST /refund" }),
+      makeSpan({ id: "refund-process", parentId: "gateway", startMs: 3, durationMs: 94, service: "gateway", operation: "refund.process" }),
+      makeSpan({ id: "gw-client", parentId: "refund-process", startMs: 4, durationMs: 92, service: "gateway", operation: "POST /refund" }),
+      makeSpan({ id: "order", parentId: "gw-client", startMs: 5, durationMs: 90, service: "order-service", operation: "POST /refund" }),
+      makeSpan({ id: "order-refund", parentId: "order", startMs: 6, durationMs: 88, service: "order-service", operation: "order.refund" }),
+      makeSpan({ id: "order-client", parentId: "order-refund", startMs: 7, durationMs: 50, service: "order-service", operation: "POST /refund" }),
+    ];
+
+    const findings = findingsFor(spans, 100);
+
+    const completeness = findingById(findings, "completeness");
+    expect(completeness.detail).toBe(
+      "8 of ~10 refund spans and 3 of 4 services are present so far. Each service exports " +
+        "spans in its own OTLP batch, and recent traces are refetched automatically, so the " +
+        "waterfall may fill in.",
+    );
+  });
+
+  it("does not report a complete refund trace as still collecting", () => {
+    const spans = [
+      makeSpan({ id: "root", durationMs: 100, service: "traceflow-api", operation: "demo.refund" }),
+      makeSpan({ id: "api-client", parentId: "root", startMs: 1, durationMs: 98, service: "traceflow-api", operation: "POST /refund" }),
+      makeSpan({ id: "gateway", parentId: "api-client", startMs: 2, durationMs: 96, service: "gateway", operation: "POST /refund" }),
+      makeSpan({ id: "refund-process", parentId: "gateway", startMs: 3, durationMs: 94, service: "gateway", operation: "refund.process" }),
+      makeSpan({ id: "gw-client", parentId: "refund-process", startMs: 4, durationMs: 92, service: "gateway", operation: "POST /refund" }),
+      makeSpan({ id: "order", parentId: "gw-client", startMs: 5, durationMs: 90, service: "order-service", operation: "POST /refund" }),
+      makeSpan({ id: "order-refund", parentId: "order", startMs: 6, durationMs: 88, service: "order-service", operation: "order.refund" }),
+      makeSpan({ id: "order-client", parentId: "order-refund", startMs: 7, durationMs: 50, service: "order-service", operation: "POST /refund" }),
+      makeSpan({ id: "payment", parentId: "order-client", startMs: 8, durationMs: 48, service: "payment-service", operation: "POST /refund" }),
+      makeSpan({ id: "payment-refund", parentId: "payment", startMs: 9, durationMs: 46, service: "payment-service", operation: "payment.refund" }),
+    ];
+
+    const findings = findingsFor(spans, 100);
+
+    expect(findings.some((finding) => finding.id === "completeness")).toBe(false);
+  });
+
+  it("does not report a direct gateway refund as incomplete", () => {
+    const spans = [
+      makeSpan({ id: "root", durationMs: 60, service: "gateway", operation: "refund.process" }),
+      makeSpan({ id: "gw-client", parentId: "root", startMs: 1, durationMs: 58, service: "gateway", operation: "POST /refund" }),
+      makeSpan({ id: "order", parentId: "gw-client", startMs: 2, durationMs: 56, service: "order-service", operation: "POST /refund" }),
+      makeSpan({ id: "order-refund", parentId: "order", startMs: 3, durationMs: 54, service: "order-service", operation: "order.refund" }),
+      makeSpan({ id: "order-client", parentId: "order-refund", startMs: 4, durationMs: 52, service: "order-service", operation: "POST /refund" }),
+      makeSpan({ id: "payment", parentId: "order-client", startMs: 5, durationMs: 50, service: "payment-service", operation: "POST /refund" }),
+      makeSpan({ id: "payment-refund", parentId: "payment", startMs: 6, durationMs: 48, service: "payment-service", operation: "payment.refund" }),
+      makeSpan({ id: "gateway-server", durationMs: 60, service: "gateway", operation: "POST /refund" }),
+    ];
+
+    const findings = findingsFor(spans, 60);
+
+    expect(findings.some((finding) => finding.id === "completeness")).toBe(false);
+  });
+
   it("caps findings at five and produces deterministic IDs and order", () => {
     // Root has two overlapping branches (concurrency) while client-a's two
     // children run one after the other (sequential). The partial checkout shape

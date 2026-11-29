@@ -27,6 +27,10 @@ const ROOT_SELF_TIME_RATIO = 0.05;
 // claims that a different number of spans means data was permanently lost.
 const API_CHECKOUT = { spans: 16, services: 6 };
 const DIRECT_CHECKOUT = { spans: 14, services: 5 };
+// A refund is a short sequential flow. The API-triggered shape includes the
+// BFF's server and client spans; a direct Gateway call starts one hop lower.
+const REFUND_FLOW = { spans: 10, services: 4 };
+const DIRECT_REFUND = { spans: 8, services: 3 };
 
 interface Interval {
   start: bigint;
@@ -330,10 +334,14 @@ function errorFinding(spans: Span[], spanById: Map<string, Span>): Finding {
 }
 
 function completenessFinding(spans: Span[], apiTriggered: boolean): Finding | null {
-  const isCheckout = spans.some((span) => span.operationName.toLowerCase().includes("checkout"));
-  if (!isCheckout) return null;
+  const operations = spans.map((span) => span.operationName.toLowerCase());
+  const isRefund = operations.some((operation) => operation.includes("refund"));
+  const isCheckout = operations.some((operation) => operation.includes("checkout"));
+  if (!isCheckout && !isRefund) return null;
 
-  const expected = apiTriggered ? API_CHECKOUT : DIRECT_CHECKOUT;
+  const expected = isRefund
+    ? (apiTriggered ? REFUND_FLOW : DIRECT_REFUND)
+    : (apiTriggered ? API_CHECKOUT : DIRECT_CHECKOUT);
   const serviceCount = new Set(spans.map((span) => span.serviceName)).size;
   if (spans.length >= expected.spans && serviceCount >= expected.services) return null;
 
@@ -342,7 +350,7 @@ function completenessFinding(spans: Span[], apiTriggered: boolean): Finding | nu
     tone: "warning",
     title: "Still collecting spans",
     detail:
-      `${formatCount(spans.length)} of ~${formatCount(expected.spans)} checkout spans and ` +
+      `${formatCount(spans.length)} of ~${formatCount(expected.spans)} ${isRefund ? "refund" : "checkout"} spans and ` +
       `${formatCount(serviceCount)} of ${expected.services} services are present so far. Each service exports ` +
       "spans in its own OTLP batch, and recent traces are refetched automatically, so the waterfall may fill in.",
   };

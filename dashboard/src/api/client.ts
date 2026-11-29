@@ -9,6 +9,7 @@ import type {
   ServiceNode,
   TraceDetail,
   TraceSummary,
+  TrafficStatus,
 } from "../types/tracing";
 
 // Production is served by nginx, which proxies /api/ to traceflow-api on the
@@ -48,6 +49,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  health: () => request<{ status: string; jaegerReachable: boolean; service?: string }>("/api/health"),
   overview: () => request<Overview>("/api/overview"),
   services: () => request<ServiceNode[]>("/api/services"),
   traces: (params: URLSearchParams) => request<TraceSummary[]>(`/api/traces${params.toString() ? `?${params}` : ""}`),
@@ -66,6 +68,14 @@ export const api = {
   seed: (count = 5) => request<SeedResult>(`/api/demo/seed?count=${encodeURIComponent(String(count))}`, {
     method: "POST",
   }),
+  refund: () => request<CheckoutResult>("/api/demo/refund", { method: "POST" }),
+  traffic: () => request<TrafficStatus>("/api/demo/traffic"),
+  startTraffic: (ratePerSecond: number, durationSeconds: number) =>
+    request<TrafficStatus>("/api/demo/traffic", {
+      method: "POST",
+      body: JSON.stringify({ ratePerSecond, durationSeconds }),
+    }),
+  stopTraffic: () => request<TrafficStatus>("/api/demo/traffic", { method: "DELETE" }),
   getConfig: () => request<DemoConfig>("/api/demo/config"),
   updateConfig: (config: DemoConfig) => request<DemoConfig>("/api/demo/config", {
     method: "PUT",

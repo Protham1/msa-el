@@ -96,3 +96,14 @@ export interface SeedResult {
   traceIds: string[];
   runs: CheckoutResult[];
 }
+
+export interface TrafficStatus {
+  running: boolean;
+  ratePerSecond: number;
+  durationSeconds: number;
+  startedAt?: string;
+  stopsAt?: string;
+  generated: number;
+  failed: number;
+  lastError?: string;
+}
