@@ -74,6 +74,8 @@ func TestOutboundTransportSkipsConfigSpans(t *testing.T) {
 		response.Body.Close()
 	}
 
+	send(http.MethodGet, "http://auth-service:8081/config")
+	send(http.MethodPost, "http://auth-service:8081/config")
 	send(http.MethodGet, "http://payment-service:8083/config")
 	send(http.MethodPost, "http://payment-service:8083/config")
 	send(http.MethodGet, "http://inventory-service:8084/config")

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"traceflow/traceflow-api/models"
 	"traceflow/traceflow-api/probe"
@@ -424,5 +427,194 @@ func TestIsCheckoutTraceFiltersDemoControlRequests(t *testing.T) {
 				t.Errorf("isCheckoutTrace() = %t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+type fakeConfigService struct {
+	mu       sync.Mutex
+	delayMs  int
+	failure  bool
+	failPost bool
+}
+
+func newFakeConfigService(t *testing.T, delayMs int, failure bool) (*fakeConfigService, string) {
+	t.Helper()
+	service := &fakeConfigService{delayMs: delayMs, failure: failure}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			service.mu.Lock()
+			response := map[string]any{"delayMs": service.delayMs, "failure": service.failure}
+			service.mu.Unlock()
+			json.NewEncoder(w).Encode(response)
+		case http.MethodPost:
+			var update struct {
+				DelayMs *int  `json:"delayMs"`
+				Failure *bool `json:"failure"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]string{"error": "invalid config"})
+				return
+			}
+			service.mu.Lock()
+			defer service.mu.Unlock()
+			if service.failPost {
+				w.WriteHeader(http.StatusInternalServerError)
+				json.NewEncoder(w).Encode(map[string]string{"error": "simulated update failure"})
+				return
+			}
+			if update.DelayMs != nil {
+				service.delayMs = *update.DelayMs
+			}
+			if update.Failure != nil {
+				service.failure = *update.Failure
+			}
+			json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return service, server.URL
+}
+
+type demoConfigHarness struct {
+	api       *API
+	auth      *fakeConfigService
+	payment   *fakeConfigService
+	inventory *fakeConfigService
+}
+
+func newDemoConfigHarness(t *testing.T, authDelay int, authFailure bool, paymentDelay int, paymentFailure bool, inventoryDelay int) *demoConfigHarness {
+	t.Helper()
+	auth, authURL := newFakeConfigService(t, authDelay, authFailure)
+	payment, paymentURL := newFakeConfigService(t, paymentDelay, paymentFailure)
+	inventory, inventoryURL := newFakeConfigService(t, inventoryDelay, false)
+	return &demoConfigHarness{
+		api: &API{
+			urls: ServiceURLs{
+				Auth:      authURL,
+				Payment:   paymentURL,
+				Inventory: inventoryURL,
+			},
+			httpClient: &http.Client{Timeout: 2 * time.Second},
+		},
+		auth:      auth,
+		payment:   payment,
+		inventory: inventory,
+	}
+}
+
+func (h *demoConfigHarness) snapshot() (int, bool, int, bool, int) {
+	h.auth.mu.Lock()
+	defer h.auth.mu.Unlock()
+	h.payment.mu.Lock()
+	defer h.payment.mu.Unlock()
+	h.inventory.mu.Lock()
+	defer h.inventory.mu.Unlock()
+	return h.auth.delayMs, h.auth.failure, h.payment.delayMs, h.payment.failure, h.inventory.delayMs
+}
+
+func putDemoConfig(t *testing.T, api *API, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPut, "/api/demo/config", strings.NewReader(body))
+	api.putDemoConfig(recorder, request)
+	return recorder
+}
+
+func TestGetDemoConfigReadsAllSimulators(t *testing.T) {
+	harness := newDemoConfigHarness(t, 500, true, 1500, false, 1000)
+
+	recorder := httptest.NewRecorder()
+	harness.api.getDemoConfig(recorder, httptest.NewRequest(http.MethodGet, "/api/demo/config", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var config models.DemoConfig
+	if err := json.Unmarshal(recorder.Body.Bytes(), &config); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	want := models.DemoConfig{
+		Auth:      models.AuthConfig{DelayMs: 500, Failure: true},
+		Payment:   models.PaymentConfig{DelayMs: 1500, Failure: false},
+		Inventory: models.InventoryConfig{DelayMs: 1000},
+	}
+	if config != want {
+		t.Errorf("config = %+v, want %+v", config, want)
+	}
+}
+
+func TestPutDemoConfigUpdatesAllSimulators(t *testing.T) {
+	harness := newDemoConfigHarness(t, 100, false, 0, false, 0)
+
+	recorder := putDemoConfig(t, harness.api, `{
+		"auth": {"delayMs": 1500, "failure": true},
+		"payment": {"delayMs": 500, "failure": true},
+		"inventory": {"delayMs": 1500}
+	}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+
+	authDelay, authFailure, paymentDelay, paymentFailure, inventoryDelay := harness.snapshot()
+	if authDelay != 1500 || !authFailure {
+		t.Errorf("auth = %d/%t, want 1500/true", authDelay, authFailure)
+	}
+	if paymentDelay != 500 || !paymentFailure {
+		t.Errorf("payment = %d/%t, want 500/true", paymentDelay, paymentFailure)
+	}
+	if inventoryDelay != 1500 {
+		t.Errorf("inventory = %d, want 1500", inventoryDelay)
+	}
+}
+
+func TestPutDemoConfigRejectsInvalidAuthDelay(t *testing.T) {
+	harness := newDemoConfigHarness(t, 100, false, 0, false, 0)
+
+	recorder := putDemoConfig(t, harness.api, `{
+		"auth": {"delayMs": 250, "failure": false},
+		"payment": {"delayMs": 0, "failure": false},
+		"inventory": {"delayMs": 0}
+	}`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+	if !strings.Contains(recorder.Body.String(), "auth delay") {
+		t.Errorf("body = %q, want an auth delay validation error", recorder.Body.String())
+	}
+	if authDelay, authFailure, _, _, _ := harness.snapshot(); authDelay != 100 || authFailure {
+		t.Errorf("auth = %d/%t, want unchanged 100/false", authDelay, authFailure)
+	}
+}
+
+func TestPutDemoConfigRollsBackAllAppliedUpdates(t *testing.T) {
+	harness := newDemoConfigHarness(t, 500, true, 1500, true, 500)
+	harness.inventory.failPost = true
+
+	recorder := putDemoConfig(t, harness.api, `{
+		"auth": {"delayMs": 0, "failure": false},
+		"payment": {"delayMs": 0, "failure": false},
+		"inventory": {"delayMs": 1500}
+	}`)
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d (body %q)", recorder.Code, http.StatusBadGateway, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "Inventory update failed") {
+		t.Errorf("body = %q, want the failed Inventory update", recorder.Body.String())
+	}
+
+	authDelay, authFailure, paymentDelay, paymentFailure, inventoryDelay := harness.snapshot()
+	if authDelay != 500 || !authFailure {
+		t.Errorf("auth = %d/%t, want restored 500/true", authDelay, authFailure)
+	}
+	if paymentDelay != 1500 || !paymentFailure {
+		t.Errorf("payment = %d/%t, want restored 1500/true", paymentDelay, paymentFailure)
+	}
+	if inventoryDelay != 500 {
+		t.Errorf("inventory = %d, want unchanged 500", inventoryDelay)
 	}
 }

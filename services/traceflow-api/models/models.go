@@ -79,8 +79,14 @@ type Overview struct {
 }
 
 type DemoConfig struct {
+	Auth      AuthConfig      `json:"auth"`
 	Payment   PaymentConfig   `json:"payment"`
 	Inventory InventoryConfig `json:"inventory"`
+}
+
+type AuthConfig struct {
+	DelayMs int  `json:"delayMs"`
+	Failure bool `json:"failure"`
 }
 
 type PaymentConfig struct {

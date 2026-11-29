@@ -449,14 +449,21 @@ func (a *API) checkout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// demoConfigUpdate is one service configuration change in a multi-service
+// update. restore builds the payload that puts the service back to the
+// configuration captured before the update started.
+type demoConfigUpdate struct {
+	service  string
+	endpoint string
+	payload  any
+	restore  func(models.DemoConfig) any
+}
+
 func (a *API) getDemoConfig(w http.ResponseWriter, r *http.Request) {
-	var config models.DemoConfig
-	if err := a.getServiceJSON(r.Context(), a.urls.Payment+"/config", &config.Payment); err != nil {
-		writeServiceError(w, "Payment", err)
-		return
-	}
-	if err := a.getServiceJSON(r.Context(), a.urls.Inventory+"/config", &config.Inventory); err != nil {
-		writeServiceError(w, "Inventory", err)
+	config, err := a.readDemoConfig(r.Context())
+	if err != nil {
+		log.Printf("read demo config: %v", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, config)
@@ -464,6 +471,10 @@ func (a *API) getDemoConfig(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		Auth *struct {
+			DelayMs *int  `json:"delayMs"`
+			Failure *bool `json:"failure"`
+		} `json:"auth"`
 		Payment *struct {
 			DelayMs *int  `json:"delayMs"`
 			Failure *bool `json:"failure"`
@@ -482,9 +493,16 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request must contain one JSON object"})
 		return
 	}
-	if input.Payment == nil || input.Payment.DelayMs == nil || input.Payment.Failure == nil ||
+	if input.Auth == nil || input.Auth.DelayMs == nil || input.Auth.Failure == nil ||
+		input.Payment == nil || input.Payment.DelayMs == nil || input.Payment.Failure == nil ||
 		input.Inventory == nil || input.Inventory.DelayMs == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "payment.delayMs, payment.failure, and inventory.delayMs are required"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "auth.delayMs, auth.failure, payment.delayMs, payment.failure, and inventory.delayMs are required",
+		})
+		return
+	}
+	if !oneOf(*input.Auth.DelayMs, 0, 100, 500, 1500) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "auth delay must be 0, 100, 500, or 1500 ms"})
 		return
 	}
 	if !oneOf(*input.Payment.DelayMs, 0, 500, 1500, 3000) {
@@ -498,42 +516,93 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 
 	previous, err := a.readDemoConfig(r.Context())
 	if err != nil {
+		log.Printf("read demo config before update: %v", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	paymentBody := map[string]any{"delayMs": *input.Payment.DelayMs, "failure": *input.Payment.Failure}
-	if err := a.postServiceJSON(r.Context(), a.urls.Payment+"/config", paymentBody); err != nil {
-		writeServiceError(w, "Payment", err)
-		return
+
+	updates := []demoConfigUpdate{
+		{
+			service:  "Auth",
+			endpoint: a.urls.Auth + "/config",
+			payload:  map[string]any{"delayMs": *input.Auth.DelayMs, "failure": *input.Auth.Failure},
+			restore: func(previous models.DemoConfig) any {
+				return map[string]any{"delayMs": previous.Auth.DelayMs, "failure": previous.Auth.Failure}
+			},
+		},
+		{
+			service:  "Payment",
+			endpoint: a.urls.Payment + "/config",
+			payload:  map[string]any{"delayMs": *input.Payment.DelayMs, "failure": *input.Payment.Failure},
+			restore: func(previous models.DemoConfig) any {
+				return map[string]any{"delayMs": previous.Payment.DelayMs, "failure": previous.Payment.Failure}
+			},
+		},
+		{
+			service:  "Inventory",
+			endpoint: a.urls.Inventory + "/config",
+			payload:  map[string]any{"delayMs": *input.Inventory.DelayMs},
+			restore: func(previous models.DemoConfig) any {
+				return map[string]any{"delayMs": previous.Inventory.DelayMs}
+			},
+		},
 	}
-	inventoryBody := map[string]any{"delayMs": *input.Inventory.DelayMs}
-	if err := a.postServiceJSON(r.Context(), a.urls.Inventory+"/config", inventoryBody); err != nil {
-		rollbackErr := a.postServiceJSON(r.Context(), a.urls.Payment+"/config", map[string]any{
-			"delayMs": previous.Payment.DelayMs,
-			"failure": previous.Payment.Failure,
+	if err := a.applyDemoConfigUpdates(r.Context(), updates, previous); err != nil {
+		log.Printf("update demo config: %v", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("could not update simulator configuration: %v", err),
 		})
-		if rollbackErr != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{
-				"error": fmt.Sprintf("Inventory update failed (%v); restoring Payment configuration also failed (%v)", err, rollbackErr),
-			})
-			return
-		}
-		writeServiceError(w, "Inventory", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, models.DemoConfig{
+		Auth:      models.AuthConfig{DelayMs: *input.Auth.DelayMs, Failure: *input.Auth.Failure},
 		Payment:   models.PaymentConfig{DelayMs: *input.Payment.DelayMs, Failure: *input.Payment.Failure},
 		Inventory: models.InventoryConfig{DelayMs: *input.Inventory.DelayMs},
 	})
 }
 
+// applyDemoConfigUpdates applies each update in order. If one fails, every
+// update that already succeeded is restored to the matching previous config.
+func (a *API) applyDemoConfigUpdates(ctx context.Context, updates []demoConfigUpdate, previous models.DemoConfig) error {
+	applied := make([]demoConfigUpdate, 0, len(updates))
+	for _, update := range updates {
+		if err := a.postServiceJSON(ctx, update.endpoint, update.payload); err != nil {
+			if rollbackErr := a.restoreDemoConfig(ctx, applied, previous); rollbackErr != nil {
+				return fmt.Errorf("%s update failed (%v); restoring previous configuration also failed (%v)", update.service, err, rollbackErr)
+			}
+			return fmt.Errorf("%s update failed: %w", update.service, err)
+		}
+		applied = append(applied, update)
+	}
+	return nil
+}
+
+// restoreDemoConfig rolls back applied updates in reverse order and reports
+// every service that could not be restored.
+func (a *API) restoreDemoConfig(ctx context.Context, applied []demoConfigUpdate, previous models.DemoConfig) error {
+	var failures []string
+	for i := len(applied) - 1; i >= 0; i-- {
+		update := applied[i]
+		if err := a.postServiceJSON(ctx, update.endpoint, update.restore(previous)); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", update.service, err))
+		}
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
+}
+
 func (a *API) readDemoConfig(ctx context.Context) (models.DemoConfig, error) {
 	var config models.DemoConfig
+	if err := a.getServiceJSON(ctx, a.urls.Auth+"/config", &config.Auth); err != nil {
+		return config, fmt.Errorf("read Auth configuration: %w", err)
+	}
 	if err := a.getServiceJSON(ctx, a.urls.Payment+"/config", &config.Payment); err != nil {
-		return config, fmt.Errorf("read current Payment configuration: %w", err)
+		return config, fmt.Errorf("read Payment configuration: %w", err)
 	}
 	if err := a.getServiceJSON(ctx, a.urls.Inventory+"/config", &config.Inventory); err != nil {
-		return config, fmt.Errorf("read current Inventory configuration: %w", err)
+		return config, fmt.Errorf("read Inventory configuration: %w", err)
 	}
 	return config, nil
 }
@@ -580,11 +649,6 @@ func (a *API) doServiceJSON(req *http.Request, target any) error {
 		return fmt.Errorf("decode service response: %w", err)
 	}
 	return nil
-}
-
-func writeServiceError(w http.ResponseWriter, name string, err error) {
-	log.Printf("%s service request failed: %v", name, err)
-	writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("%s service unavailable: %v", name, err)})
 }
 
 func writeUpstreamError(w http.ResponseWriter, err error) {

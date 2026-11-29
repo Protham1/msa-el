@@ -56,6 +56,7 @@ export interface Overview {
 }
 
 export interface DemoConfig {
+  auth: { delayMs: number; failure: boolean };
   payment: { delayMs: number; failure: boolean };
   inventory: { delayMs: number };
 }

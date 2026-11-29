@@ -31,6 +31,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   const [checkout, setCheckout] = useState<CheckoutResult | null>(null);
   const [running, setRunning] = useState(false);
   const [config, setConfig] = useState<DemoConfig>({
+    auth: { delayMs: 100, failure: false },
     payment: { delayMs: 0, failure: false },
     inventory: { delayMs: 0 },
   });
@@ -267,6 +268,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               aria-label="Reset simulation"
               disabled={saving}
               onClick={() => void saveConfig({
+                auth: { delayMs: 100, failure: false },
                 payment: { delayMs: 0, failure: false },
                 inventory: { delayMs: 0 },
               })}
@@ -276,6 +278,32 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
           </div>
 
           <div className="controls-body">
+            <ControlSelect
+              label="Auth delay"
+              hint="Added to the auth span"
+              value={config.auth.delayMs}
+              options={[0, 100, 500, 1500]}
+              disabled={saving}
+              onChange={(value) => void saveConfig({ ...config, auth: { ...config.auth, delayMs: value } })}
+            />
+            <label className="switch-row">
+              <span>
+                <strong>Auth failure</strong>
+                <small>Return a simulated HTTP 401</small>
+              </span>
+              <span className="switch">
+                <input
+                  type="checkbox"
+                  checked={config.auth.failure}
+                  disabled={saving}
+                  onChange={(event) => void saveConfig({
+                    ...config,
+                    auth: { ...config.auth, failure: event.target.checked },
+                  })}
+                />
+                <span className="switch-track" aria-hidden="true" />
+              </span>
+            </label>
             <ControlSelect
               label="Payment delay"
               hint="Added to the payment span"
