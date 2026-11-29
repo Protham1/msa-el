@@ -193,9 +193,9 @@ services:
   dashboard:
     build:
       context: ./dashboard
-      args:
-        # The browser runs on the host, so this is the host-published API port.
-        VITE_API_BASE_URL: http://localhost:8090
+      # The production SPA calls /api/... on its own origin; nginx proxies
+      # those requests to traceflow-api, so no host-specific API URL is baked
+      # into the bundle. The API stays published on 8090 for curl/direct use.
     ports:
       - "5173:80"
     healthcheck:

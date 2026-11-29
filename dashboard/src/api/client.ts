@@ -1,6 +1,9 @@
 import type { CheckoutResult, DemoConfig, DependencyEdge, Overview, ServiceNode, TraceDetail, TraceSummary } from "../types/tracing";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") || "http://localhost:8090";
+// Production is served by nginx, which proxies /api/ to traceflow-api on the
+// same origin (empty prefix). Only the Vite dev server calls the API directly.
+const configuredBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "");
+const API_BASE = configuredBase || (import.meta.env.DEV ? "http://localhost:8090" : "");
 
 export class ApiError extends Error {
   status: number;
