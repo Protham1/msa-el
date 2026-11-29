@@ -3,18 +3,29 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+)
+
+const (
+	maxDelayMs            = 10000
+	maxRequestBody        = 1 << 20
+	serverShutdownTimeout = 5 * time.Second
+	tracerShutdownTimeout = 5 * time.Second
 )
 
 var (
@@ -25,24 +36,46 @@ var (
 
 func init() {
 	// Read initial config from environment
-	if v := os.Getenv("PAYMENT_DELAY_MS"); v != "" {
-		delayMs, _ = strconv.Atoi(v)
+	if v := strings.TrimSpace(os.Getenv("PAYMENT_DELAY_MS")); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed < 0 || parsed > maxDelayMs {
+			log.Printf("ignoring invalid PAYMENT_DELAY_MS=%q: must be an integer between 0 and %d", v, maxDelayMs)
+		} else {
+			delayMs = parsed
+		}
 	}
-	if v := os.Getenv("PAYMENT_FAILURE"); v != "" {
-		failureOn = strings.EqualFold(v, "true")
+	if v := strings.TrimSpace(os.Getenv("PAYMENT_FAILURE")); v != "" {
+		parsed, err := strconv.ParseBool(v)
+		if err != nil {
+			log.Printf("ignoring invalid PAYMENT_FAILURE=%q: must be true or false", v)
+		} else {
+			failureOn = parsed
+		}
 	}
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("payment-service: %v", err)
+	}
+}
 
-	ctx := context.Background()
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	tp, err := initTracer(ctx)
+	tp, err := initTracer(context.Background())
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("init tracer: %w", err)
 	}
 
-	defer tp.Shutdown(ctx)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), tracerShutdownTimeout)
+		defer cancel()
+		if err := tp.Shutdown(shutdownCtx); err != nil {
+			log.Printf("payment-service: shutdown tracer provider: %v", err)
+		}
+	}()
 
 	otel.SetTracerProvider(tp)
 
@@ -52,12 +85,11 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "payment-service"})
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "payment-service"})
 	})
 
-	mux.HandleFunc("/charge", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /charge", func(w http.ResponseWriter, r *http.Request) {
 
 		tracer := otel.Tracer("payment-service")
 
@@ -69,69 +101,75 @@ func main() {
 		currentFailure := failureOn
 		mu.RUnlock()
 
-		// Apply simulated delay
+		// Apply simulated delay, but abandon it if the caller goes away.
 		if currentDelay > 0 {
-			time.Sleep(time.Duration(currentDelay) * time.Millisecond)
+			select {
+			case <-time.After(time.Duration(currentDelay) * time.Millisecond):
+			case <-r.Context().Done():
+				span.SetStatus(codes.Error, "payment processing canceled")
+				span.RecordError(r.Context().Err())
+				return
+			}
 		}
 
 		// Apply simulated failure
 		if currentFailure {
+			err := fmt.Errorf("simulated payment failure")
 			span.SetStatus(codes.Error, "payment processing failed (simulated)")
-			span.RecordError(fmt.Errorf("simulated payment failure"))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{
+			span.RecordError(err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
 				"error":   "payment_failed",
 				"message": "payment processing failed (simulated)",
 			})
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
+		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "charged",
 			"message": "payment processed successfully",
 		})
 	})
 
-	mux.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			mu.RLock()
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"delayMs": delayMs,
-				"failure": failureOn,
-			})
-			mu.RUnlock()
+	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
+		mu.RLock()
+		currentDelay := delayMs
+		currentFailure := failureOn
+		mu.RUnlock()
 
-		case http.MethodPost:
-			var cfg struct {
-				DelayMs *int  `json:"delayMs"`
-				Failure *bool `json:"failure"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				json.NewEncoder(w).Encode(map[string]string{"error": "invalid config"})
-				return
-			}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"delayMs": currentDelay,
+			"failure": currentFailure,
+		})
+	})
 
-			mu.Lock()
-			if cfg.DelayMs != nil {
-				delayMs = *cfg.DelayMs
-			}
-			if cfg.Failure != nil {
-				failureOn = *cfg.Failure
-			}
-			mu.Unlock()
-
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
-
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	mux.HandleFunc("POST /config", func(w http.ResponseWriter, r *http.Request) {
+		var cfg struct {
+			DelayMs *int  `json:"delayMs"`
+			Failure *bool `json:"failure"`
 		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&cfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid config"})
+			return
+		}
+		if cfg.DelayMs != nil && (*cfg.DelayMs < 0 || *cfg.DelayMs > maxDelayMs) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("delayMs must be between 0 and %d", maxDelayMs),
+			})
+			return
+		}
+
+		mu.Lock()
+		if cfg.DelayMs != nil {
+			delayMs = *cfg.DelayMs
+		}
+		if cfg.Failure != nil {
+			failureOn = *cfg.Failure
+		}
+		mu.Unlock()
+
+		writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 	})
 
 	handler := otelhttp.NewHandler(
@@ -142,7 +180,41 @@ func main() {
 		}),
 	)
 
-	fmt.Println("Payment Service running on :8083")
+	server := &http.Server{
+		Addr:              ":8083",
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      35 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	http.ListenAndServe(":8083", handler)
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		log.Printf("payment-service: shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("payment-service: shutdown server: %v", err)
+		}
+	}()
+
+	log.Printf("Payment Service running on :8083")
+
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("listen and serve: %w", err)
+	}
+
+	<-shutdownDone
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Printf("payment-service: write JSON response: %v", err)
+	}
 }

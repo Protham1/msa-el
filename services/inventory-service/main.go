@@ -3,16 +3,29 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+)
+
+const (
+	maxDelayMs            = 10000
+	maxRequestBody        = 1 << 20
+	serverShutdownTimeout = 5 * time.Second
+	tracerShutdownTimeout = 5 * time.Second
 )
 
 var (
@@ -21,21 +34,38 @@ var (
 )
 
 func init() {
-	if v := os.Getenv("INVENTORY_DELAY_MS"); v != "" {
-		delayMs, _ = strconv.Atoi(v)
+	if v := strings.TrimSpace(os.Getenv("INVENTORY_DELAY_MS")); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed < 0 || parsed > maxDelayMs {
+			log.Printf("ignoring invalid INVENTORY_DELAY_MS=%q: must be an integer between 0 and %d", v, maxDelayMs)
+		} else {
+			delayMs = parsed
+		}
 	}
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("inventory-service: %v", err)
+	}
+}
 
-	ctx := context.Background()
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	tp, err := initTracer(ctx)
+	tp, err := initTracer(context.Background())
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("init tracer: %w", err)
 	}
 
-	defer tp.Shutdown(ctx)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), tracerShutdownTimeout)
+		defer cancel()
+		if err := tp.Shutdown(shutdownCtx); err != nil {
+			log.Printf("inventory-service: shutdown tracer provider: %v", err)
+		}
+	}()
 
 	otel.SetTracerProvider(tp)
 
@@ -45,12 +75,11 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "inventory-service"})
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "inventory-service"})
 	})
 
-	mux.HandleFunc("/check", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /check", func(w http.ResponseWriter, r *http.Request) {
 
 		tracer := otel.Tracer("inventory-service")
 
@@ -61,52 +90,58 @@ func main() {
 		currentDelay := delayMs
 		mu.RUnlock()
 
-		// Apply simulated delay
+		// Apply simulated delay, but abandon it if the caller goes away.
 		if currentDelay > 0 {
-			time.Sleep(time.Duration(currentDelay) * time.Millisecond)
+			select {
+			case <-time.After(time.Duration(currentDelay) * time.Millisecond):
+			case <-r.Context().Done():
+				span.SetStatus(codes.Error, "inventory check canceled")
+				span.RecordError(r.Context().Err())
+				return
+			}
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "in_stock",
 			"message":   "inventory check passed",
 			"available": 42,
 		})
 	})
 
-	mux.HandleFunc("/config", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			mu.RLock()
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"delayMs": delayMs,
-			})
-			mu.RUnlock()
+	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
+		mu.RLock()
+		currentDelay := delayMs
+		mu.RUnlock()
 
-		case http.MethodPost:
-			var cfg struct {
-				DelayMs *int `json:"delayMs"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadRequest)
-				json.NewEncoder(w).Encode(map[string]string{"error": "invalid config"})
-				return
-			}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"delayMs": currentDelay,
+		})
+	})
 
-			mu.Lock()
-			if cfg.DelayMs != nil {
-				delayMs = *cfg.DelayMs
-			}
-			mu.Unlock()
-
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
-
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	mux.HandleFunc("POST /config", func(w http.ResponseWriter, r *http.Request) {
+		var cfg struct {
+			DelayMs *int `json:"delayMs"`
 		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&cfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid config"})
+			return
+		}
+		if cfg.DelayMs != nil && (*cfg.DelayMs < 0 || *cfg.DelayMs > maxDelayMs) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("delayMs must be between 0 and %d", maxDelayMs),
+			})
+			return
+		}
+
+		mu.Lock()
+		if cfg.DelayMs != nil {
+			delayMs = *cfg.DelayMs
+		}
+		mu.Unlock()
+
+		writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 	})
 
 	handler := otelhttp.NewHandler(
@@ -117,7 +152,41 @@ func main() {
 		}),
 	)
 
-	fmt.Println("Inventory Service running on :8084")
+	server := &http.Server{
+		Addr:              ":8084",
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      35 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	http.ListenAndServe(":8084", handler)
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		log.Printf("inventory-service: shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("inventory-service: shutdown server: %v", err)
+		}
+	}()
+
+	log.Printf("Inventory Service running on :8084")
+
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("listen and serve: %w", err)
+	}
+
+	<-shutdownDone
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Printf("inventory-service: write JSON response: %v", err)
+	}
 }

@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -15,16 +19,34 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 )
 
+const (
+	maxResponseBody       = 1 << 20
+	serverShutdownTimeout = 5 * time.Second
+	tracerShutdownTimeout = 5 * time.Second
+)
+
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("gateway: %v", err)
+	}
+}
 
-	ctx := context.Background()
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	tp, err := initTracer(ctx)
+	tp, err := initTracer(context.Background())
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("init tracer: %w", err)
 	}
 
-	defer tp.Shutdown(ctx)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), tracerShutdownTimeout)
+		defer cancel()
+		if err := tp.Shutdown(shutdownCtx); err != nil {
+			log.Printf("gateway: shutdown tracer provider: %v", err)
+		}
+	}()
 
 	otel.SetTracerProvider(tp)
 
@@ -49,12 +71,11 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "gateway"})
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "gateway"})
 	})
 
-	mux.HandleFunc("/checkout", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /checkout", func(w http.ResponseWriter, r *http.Request) {
 
 		tracer := otel.Tracer("gateway")
 
@@ -71,28 +92,42 @@ func main() {
 
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"error": "failed to create auth request", "details": err.Error()})
+			span.RecordError(err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error":   "failed to create auth request",
+				"details": err.Error(),
+			})
 			return
 		}
 
 		authResp, err := client.Do(authReq)
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			json.NewEncoder(w).Encode(map[string]string{"error": "auth service unavailable", "details": err.Error()})
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "auth service unavailable",
+				"details": err.Error(),
+			})
 			return
 		}
 		defer authResp.Body.Close()
-		io.ReadAll(authResp.Body)
+
+		// Drain the body so the connection can be reused.
+		if _, err := io.ReadAll(io.LimitReader(authResp.Body, maxResponseBody)); err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "auth service unavailable",
+				"details": err.Error(),
+			})
+			return
+		}
 
 		if authResp.StatusCode != http.StatusOK {
-			span.SetStatus(codes.Error, "auth validation failed")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "authentication failed"})
+			err := fmt.Errorf("auth validation failed with status %d", authResp.StatusCode)
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication failed"})
 			return
 		}
 
@@ -106,38 +141,62 @@ func main() {
 
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"error": "failed to create order request", "details": err.Error()})
+			span.RecordError(err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error":   "failed to create order request",
+				"details": err.Error(),
+			})
 			return
 		}
 
 		orderResp, err := client.Do(orderReq)
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			json.NewEncoder(w).Encode(map[string]string{"error": "order service unavailable", "details": err.Error()})
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "order service unavailable",
+				"details": err.Error(),
+			})
 			return
 		}
 		defer orderResp.Body.Close()
 
-		orderBody, _ := io.ReadAll(orderResp.Body)
-
-		w.Header().Set("Content-Type", "application/json")
+		orderBody, err := io.ReadAll(io.LimitReader(orderResp.Body, maxResponseBody))
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "order service unavailable",
+				"details": err.Error(),
+			})
+			return
+		}
 
 		if orderResp.StatusCode != http.StatusOK {
-			span.SetStatus(codes.Error, "order processing failed")
+			err := fmt.Errorf("order processing failed with status %d", orderResp.StatusCode)
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(orderResp.StatusCode)
-			w.Write(orderBody)
+			if _, err := w.Write(orderBody); err != nil {
+				log.Printf("gateway: write order response: %v", err)
+			}
 			return
 		}
 
 		// Return success with order response
 		var orderResult map[string]interface{}
-		json.Unmarshal(orderBody, &orderResult)
+		if err := json.Unmarshal(orderBody, &orderResult); err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "order service unavailable",
+				"details": err.Error(),
+			})
+			return
+		}
 
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":  "success",
 			"message": "checkout completed",
 			"order":   orderResult,
@@ -152,7 +211,41 @@ func main() {
 		}),
 	)
 
-	fmt.Println("Gateway running on :8080")
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      35 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	http.ListenAndServe(":8080", handler)
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		log.Printf("gateway: shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("gateway: shutdown server: %v", err)
+		}
+	}()
+
+	log.Printf("Gateway running on :8080")
+
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("listen and serve: %w", err)
+	}
+
+	<-shutdownDone
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		log.Printf("gateway: write JSON response: %v", err)
+	}
 }

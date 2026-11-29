@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -20,9 +23,11 @@ import (
 )
 
 const (
-	defaultDelayMs = 100
-	maxDelayMs     = 10000
-	maxRequestBody = 1 << 20
+	defaultDelayMs        = 100
+	maxDelayMs            = 10000
+	maxRequestBody        = 1 << 20
+	serverShutdownTimeout = 5 * time.Second
+	tracerShutdownTimeout = 5 * time.Second
 )
 
 var (
@@ -51,15 +56,27 @@ func init() {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("auth-service: %v", err)
+	}
+}
 
-	ctx := context.Background()
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	tp, err := initTracer(ctx)
+	tp, err := initTracer(context.Background())
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("init tracer: %w", err)
 	}
 
-	defer tp.Shutdown(ctx)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), tracerShutdownTimeout)
+		defer cancel()
+		if err := tp.Shutdown(shutdownCtx); err != nil {
+			log.Printf("auth-service: shutdown tracer provider: %v", err)
+		}
+	}()
 
 	otel.SetTracerProvider(tp)
 
@@ -77,16 +94,43 @@ func main() {
 		}),
 	)
 
-	fmt.Println("Auth Service running on :8081")
+	server := &http.Server{
+		Addr:              ":8081",
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      35 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	http.ListenAndServe(":8081", handler)
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		log.Printf("auth-service: shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("auth-service: shutdown server: %v", err)
+		}
+	}()
+
+	log.Printf("Auth Service running on :8081")
+
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("listen and serve: %w", err)
+	}
+
+	<-shutdownDone
+	return nil
 }
 
 func newMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", health)
-	mux.HandleFunc("/config", config)
-	mux.HandleFunc("/validate", validate)
+	mux.HandleFunc("GET /health", health)
+	mux.HandleFunc("GET /config", config)
+	mux.HandleFunc("POST /config", config)
+	mux.HandleFunc("POST /validate", validate)
 	return mux
 }
 

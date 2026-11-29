@@ -114,12 +114,32 @@ func TestValidateSuccessAndFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			resetConfig(t, 0, test.failure)
 			recorder := httptest.NewRecorder()
-			newMux().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/validate", nil))
+			newMux().ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/validate", nil))
 			if recorder.Code != test.wantStatus {
-				t.Fatalf("GET /validate status = %d, want %d", recorder.Code, test.wantStatus)
+				t.Fatalf("POST /validate status = %d, want %d", recorder.Code, test.wantStatus)
 			}
 			if !strings.Contains(recorder.Body.String(), test.wantBody) {
 				t.Errorf("body = %q, want it to contain %q", recorder.Body.String(), test.wantBody)
+			}
+		})
+	}
+}
+
+func TestMuxEnforcesMethods(t *testing.T) {
+	tests := []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/validate"},
+		{method: http.MethodPost, path: "/health"},
+		{method: http.MethodPut, path: "/config"},
+	}
+	for _, test := range tests {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			newMux().ServeHTTP(recorder, httptest.NewRequest(test.method, test.path, nil))
+			if recorder.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("%s %s status = %d, want %d", test.method, test.path, recorder.Code, http.StatusMethodNotAllowed)
 			}
 		})
 	}
@@ -130,7 +150,7 @@ func TestValidateDelayHonorsCanceledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	request := httptest.NewRequest(http.MethodGet, "/validate", nil).WithContext(ctx)
+	request := httptest.NewRequest(http.MethodPost, "/validate", nil).WithContext(ctx)
 	recorder := httptest.NewRecorder()
 
 	start := time.Now()
