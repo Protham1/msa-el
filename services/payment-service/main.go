@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -137,6 +138,58 @@ func run() error {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "charged",
 			"message": "payment processed successfully",
+		})
+	})
+
+	mux.HandleFunc("POST /refund", func(w http.ResponseWriter, r *http.Request) {
+
+		tracer := otel.Tracer("payment-service")
+
+		_, span := tracer.Start(r.Context(), "payment.refund")
+		defer span.End()
+
+		mu.RLock()
+		currentDelay := delayMs
+		mu.RUnlock()
+
+		// Refunds ignore the simulated failure flag: a refund is a separate
+		// operation that only follows the configured processing delay.
+		span.SetAttributes(
+			attribute.String("payment.refund_status", "failed"),
+			attribute.Float64("payment.amount", 42.50),
+			attribute.String("payment.currency", "USD"),
+			attribute.Int("payment.refund_delay_ms", currentDelay),
+		)
+
+		// Keep a small, deterministic processing floor so the refund span is
+		// visible in the score even when no simulator delay is configured.
+		const refundProcessingFloorMs = 25
+		processingDelay := currentDelay
+		if processingDelay < refundProcessingFloorMs {
+			processingDelay = refundProcessingFloorMs
+		}
+		span.SetAttributes(attribute.Int("payment.refund_processing_ms", processingDelay))
+
+		// Apply simulated delay, but abandon it if the caller goes away.
+		select {
+		case <-time.After(time.Duration(processingDelay) * time.Millisecond):
+		case <-r.Context().Done():
+			span.SetStatus(codes.Error, "refund processing canceled")
+			span.RecordError(r.Context().Err())
+			return
+		}
+
+		refundID := fmt.Sprintf("REF-%d", time.Now().UnixMilli())
+		span.SetAttributes(attribute.String("payment.refund_status", "refunded"))
+		span.AddEvent("refund.settled", trace.WithAttributes(
+			attribute.String("refund.id", refundID),
+			attribute.String("refund.status", "refunded"),
+		))
+
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":   "refunded",
+			"refundId": refundID,
+			"message":  "refund processed successfully",
 		})
 	})
 

@@ -20,6 +20,9 @@ func TestShouldTraceServerRequest(t *testing.T) {
 	}{
 		{name: "checkout", method: http.MethodPost, path: "/api/demo/checkout", want: true},
 		{name: "checkout preflight", method: http.MethodOptions, path: "/api/demo/checkout", want: false},
+		{name: "refund", method: http.MethodPost, path: "/api/demo/refund", want: true},
+		{name: "refund preflight", method: http.MethodOptions, path: "/api/demo/refund", want: false},
+		{name: "refund GET", method: http.MethodGet, path: "/api/demo/refund", want: false},
 		{name: "scenario run", method: http.MethodPost, path: "/api/demo/scenarios/slow-payment/run", want: false},
 		{name: "seed", method: http.MethodPost, path: "/api/demo/seed", want: false},
 		{name: "overview", method: http.MethodGet, path: "/api/overview", want: false},
@@ -86,7 +89,8 @@ func TestOutboundTransportSkipsConfigSpans(t *testing.T) {
 	}
 
 	send(http.MethodPost, "http://gateway:8080/checkout")
-	if spans := recorder.Ended(); len(spans) != 1 {
-		t.Fatalf("checkout created %d spans, want 1", len(spans))
+	send(http.MethodPost, "http://gateway:8080/refund")
+	if spans := recorder.Ended(); len(spans) != 2 {
+		t.Fatalf("demo flow requests created %d spans, want 2", len(spans))
 	}
 }

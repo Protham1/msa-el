@@ -63,9 +63,10 @@ type serviceTarget struct {
 	self    bool
 }
 
-// demoSnapshot is the shared read-only view of the latest checkout traffic.
-// overview, services, dependencies, and unfiltered trace searches all read the
-// same snapshot so their counts and latencies agree.
+// demoSnapshot is the shared read-only view of the latest demo traffic,
+// covering both checkout and refund traces. overview, services, dependencies,
+// and unfiltered trace searches all read the same snapshot so their counts and
+// latencies agree.
 type demoSnapshot struct {
 	serviceNames []string
 	traces       []models.TraceDetail
@@ -86,6 +87,9 @@ type API struct {
 	snapshotTTL time.Duration
 	snapshotAt  time.Time
 	snapshot    *demoSnapshot
+
+	trafficMu sync.Mutex
+	traffic   *trafficController
 }
 
 func New(client *jaeger.Client, urls ServiceURLs, httpClient *http.Client) (*API, error) {
@@ -93,14 +97,16 @@ func New(client *jaeger.Client, urls ServiceURLs, httpClient *http.Client) (*API
 	if err != nil {
 		return nil, err
 	}
-	return &API{
+	api := &API{
 		jaeger:      client,
 		urls:        normalized,
 		httpClient:  httpClient,
 		targets:     targets,
 		statuses:    probe.New(probeTargets(targets), probe.DefaultTimeout, probe.DefaultCacheTTL),
 		snapshotTTL: defaultSnapshotTTL,
-	}, nil
+	}
+	api.traffic = newTrafficController(api.performCheckout)
+	return api, nil
 }
 
 func serviceTargets(urls ServiceURLs) ([]serviceTarget, ServiceURLs, error) {
@@ -158,11 +164,15 @@ func (a *API) Handler(allowedOrigins []string) http.Handler {
 	mux.HandleFunc("GET /api/traces/{traceID}", a.trace)
 	mux.HandleFunc("GET /api/dependencies", a.dependencies)
 	mux.HandleFunc("POST /api/demo/checkout", a.checkout)
+	mux.HandleFunc("POST /api/demo/refund", a.refund)
 	mux.HandleFunc("GET /api/demo/config", a.getDemoConfig)
 	mux.HandleFunc("PUT /api/demo/config", a.putDemoConfig)
 	mux.HandleFunc("GET /api/demo/scenarios", a.scenarios)
 	mux.HandleFunc("POST /api/demo/scenarios/{scenarioID}/run", a.runScenario)
 	mux.HandleFunc("POST /api/demo/seed", a.seed)
+	mux.HandleFunc("POST /api/demo/traffic", a.startTraffic)
+	mux.HandleFunc("GET /api/demo/traffic", a.getTraffic)
+	mux.HandleFunc("DELETE /api/demo/traffic", a.stopTraffic)
 
 	return cors(mux, allowedOrigins)
 }
@@ -250,10 +260,11 @@ func statusFor(statuses map[string]string, name string) string {
 	return "unknown"
 }
 
-// loadSnapshot returns the shared checkout snapshot, refreshing it at most
-// once per TTL. Refreshes are serialized so concurrent requests share one
-// upstream fan-out, and errors are never cached so the next request retries.
-// A zero TTL (used by tests that construct API directly) disables caching.
+// loadSnapshot returns the shared demo snapshot of checkout and refund traces,
+// refreshing it at most once per TTL. Refreshes are serialized so concurrent
+// requests share one upstream fan-out, and errors are never cached so the next
+// request retries. A zero TTL (used by tests that construct API directly)
+// disables caching.
 func (a *API) loadSnapshot(ctx context.Context) (*demoSnapshot, error) {
 	a.snapshotMu.Lock()
 	defer a.snapshotMu.Unlock()
@@ -280,7 +291,7 @@ func (a *API) loadSnapshot(ctx context.Context) (*demoSnapshot, error) {
 	}
 	for _, item := range found {
 		summary := jaeger.Summarize(item)
-		if !isCheckoutTrace(summary) {
+		if !isDemoTrace(summary) {
 			continue
 		}
 		snapshot.traces = append(snapshot.traces, item)
@@ -308,6 +319,14 @@ func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tags must be a Jaeger v3 structured filter encoded as JSON"})
 		return
 	}
+	flow := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("flow")))
+	if flow == "" {
+		flow = "all"
+	}
+	if flow != "all" && flow != "checkout" && flow != "refund" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "flow must be checkout, refund, or all"})
+		return
+	}
 	service := r.URL.Query().Get("service")
 	if strings.EqualFold(service, "jaeger") {
 		writeJSON(w, http.StatusOK, []models.TraceSummary{})
@@ -325,7 +344,7 @@ func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 		summaries := make([]models.TraceSummary, 0, len(found))
 		for _, item := range found {
 			summary := jaeger.Summarize(item)
-			if !isCheckoutTrace(summary) {
+			if !matchesFlow(summary, flow) {
 				continue
 			}
 			summaries = append(summaries, summary)
@@ -341,7 +360,7 @@ func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 	}
 	summaries := make([]models.TraceSummary, 0, limit)
 	for _, summary := range snapshot.summaries {
-		if !summaryMatchesService(summary, service) {
+		if !matchesFlow(summary, flow) || !summaryMatchesService(summary, service) {
 			continue
 		}
 		summaries = append(summaries, summary)
@@ -350,6 +369,19 @@ func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, summaries)
+}
+
+// matchesFlow applies the trace search flow filter to a summary. "all" keeps
+// every demo trace, while the named values keep one demo flow.
+func matchesFlow(summary models.TraceSummary, flow string) bool {
+	switch flow {
+	case "checkout":
+		return isCheckoutTrace(summary)
+	case "refund":
+		return isRefundTrace(summary)
+	default:
+		return isDemoTrace(summary)
+	}
 }
 
 // summaryMatchesService applies the trace search service filter to a snapshot
@@ -395,11 +427,16 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summaries := snapshot.summaries
-	durations := make([]float64, 0, len(summaries))
+	// Checkout metrics stay comparable to the ledger's checkout story. Refund
+	// traces remain in RecentTraces below so the new flow appears immediately,
+	// but they do not change the checkout sample or its percentiles.
+	durations := make([]float64, 0, len(snapshot.summaries))
 	var durationTotal float64
 	errorCount := 0
-	for _, summary := range summaries {
+	for _, summary := range snapshot.summaries {
+		if !isCheckoutTrace(summary) {
+			continue
+		}
 		durations = append(durations, summary.DurationMs)
 		durationTotal += summary.DurationMs
 		if summary.HasError {
@@ -407,14 +444,14 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.Float64s(durations)
-	sampleCount := len(summaries)
+	sampleCount := len(durations)
 	// The upstream query is capped, so a full page may hide additional
 	// checkout traces even when few of the returned traces were checkout.
 	partial := snapshot.fetchedCount >= overviewTraceLimit
 
 	result := models.Overview{
 		ServiceCount:   len(snapshot.serviceNames),
-		RecentTraces:   summaries,
+		RecentTraces:   snapshot.summaries,
 		SampleCount:    sampleCount,
 		MetricsPartial: partial,
 	}
@@ -526,6 +563,24 @@ func isCheckoutTrace(summary models.TraceSummary) bool {
 	}
 }
 
+func isRefundTrace(summary models.TraceSummary) bool {
+	operation := strings.ToLower(summary.RootOperation)
+	switch summary.RootService {
+	case "gateway":
+		return strings.Contains(operation, "refund")
+	case "traceflow-api":
+		return strings.Contains(operation, "demo/refund") || strings.Contains(operation, "demo.refund")
+	default:
+		return false
+	}
+}
+
+// isDemoTrace reports whether a trace belongs to one of the traced demo flows
+// the explorer and snapshot keep.
+func isDemoTrace(summary models.TraceSummary) bool {
+	return isCheckoutTrace(summary) || isRefundTrace(summary)
+}
+
 func (a *API) checkout(w http.ResponseWriter, r *http.Request) {
 	result, err := a.performCheckout(r.Context(), "", "")
 	if err != nil {
@@ -607,6 +662,92 @@ func (a *API) performCheckout(ctx context.Context, scenario, phase string) (mode
 
 	result.Error = "checkout failed"
 	err = fmt.Errorf("checkout failed with Gateway status %d", resp.StatusCode)
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	return result, nil
+}
+
+func (a *API) refund(w http.ResponseWriter, r *http.Request) {
+	result, err := a.performRefund(r.Context(), "refund", "")
+	if err != nil {
+		log.Printf("demo refund: %v", err)
+		message := result.Error
+		if message == "" {
+			message = "refund failed"
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": message})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// performRefund calls the Gateway refund endpoint and maps its response into a
+// CheckoutResult. A manual refund already runs inside a server span, so that
+// span is reused and tagged. Calls without an incoming span get their own root
+// demo.refund trace that the UI can compare.
+func (a *API) performRefund(ctx context.Context, scenario, phase string) (models.CheckoutResult, error) {
+	span := trace.SpanFromContext(ctx)
+	if !span.SpanContext().IsValid() {
+		ctx, span = otel.Tracer("traceflow-api").Start(ctx, "demo.refund")
+		defer span.End()
+	}
+
+	attributes := []attribute.KeyValue{attribute.String("demo.scenario", scenario)}
+	if phase != "" {
+		attributes = append(attributes, attribute.String("demo.phase", phase))
+	}
+	span.SetAttributes(attributes...)
+
+	fail := func(result models.CheckoutResult, err error) (models.CheckoutResult, error) {
+		span.SetAttributes(
+			attribute.Bool("demo.refund.success", false),
+			attribute.Int("demo.refund.gateway_status", result.GatewayStatusCode),
+		)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return result, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.urls.Gateway+"/refund", nil)
+	if err != nil {
+		return fail(models.CheckoutResult{Error: "could not create Gateway request"}, err)
+	}
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return fail(models.CheckoutResult{Error: "Gateway service unavailable"}, err)
+	}
+	defer resp.Body.Close()
+
+	result := models.CheckoutResult{
+		Success:           resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices,
+		GatewayStatusCode: resp.StatusCode,
+		TraceID:           traceIDFromContext(ctx),
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestBody))
+	if err != nil {
+		return fail(models.CheckoutResult{
+			GatewayStatusCode: resp.StatusCode,
+			TraceID:           traceIDFromContext(ctx),
+			Error:             "could not read Gateway response",
+		}, err)
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &result.GatewayResponse); err != nil {
+			result.GatewayResponse = string(body)
+		}
+	}
+
+	span.SetAttributes(
+		attribute.Bool("demo.refund.success", result.Success),
+		attribute.Int("demo.refund.gateway_status", resp.StatusCode),
+	)
+	if result.Success {
+		result.Message = "refund completed"
+		return result, nil
+	}
+
+	result.Error = "refund failed"
+	err = fmt.Errorf("refund failed with Gateway status %d", resp.StatusCode)
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
 	return result, nil
@@ -887,7 +1028,7 @@ func cors(next http.Handler, allowedOrigins []string) http.Handler {
 		if _, ok := allowed[origin]; ok && origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		}
 		if r.Method == http.MethodOptions {

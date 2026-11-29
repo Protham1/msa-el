@@ -215,6 +215,79 @@ func run() error {
 		})
 	})
 
+	mux.HandleFunc("POST /refund", func(w http.ResponseWriter, r *http.Request) {
+
+		tracer := otel.Tracer("gateway")
+
+		ctx, span := tracer.Start(r.Context(), "refund.process")
+		defer span.End()
+
+		// Default to unavailable; each outcome path updates the result once it
+		// is known so every refund span explains how far it got.
+		span.SetAttributes(attribute.String("refund.result", "unavailable"))
+
+		refundReq, err := http.NewRequestWithContext(
+			ctx,
+			http.MethodPost,
+			orderURL+"/refund",
+			nil,
+		)
+
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error":   "failed to create order request",
+				"details": err.Error(),
+			})
+			return
+		}
+
+		orderResp, err := client.Do(refundReq)
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "order service unavailable",
+				"details": err.Error(),
+			})
+			return
+		}
+		defer orderResp.Body.Close()
+
+		span.SetAttributes(attribute.Int("refund.order_status", orderResp.StatusCode))
+
+		orderBody, err := io.ReadAll(io.LimitReader(orderResp.Body, maxResponseBody))
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "order service unavailable",
+				"details": err.Error(),
+			})
+			return
+		}
+
+		if orderResp.StatusCode != http.StatusOK {
+			err := fmt.Errorf("refund processing failed with status %d", orderResp.StatusCode)
+			span.SetAttributes(attribute.String("refund.result", "order_failed"))
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(orderResp.StatusCode)
+			if _, err := w.Write(orderBody); err != nil {
+				log.Printf("gateway: write order response: %v", err)
+			}
+			return
+		}
+
+		span.SetAttributes(attribute.String("refund.result", "success"))
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":  "refunded",
+			"message": "refund completed",
+		})
+	})
+
 	handler := otelhttp.NewHandler(
 		mux,
 		"gateway.server",

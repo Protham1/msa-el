@@ -115,6 +115,44 @@ func TestSnapshotCacheBacksOverviewServicesAndDependencies(t *testing.T) {
 	}
 }
 
+func TestLoadSnapshotIncludesCheckoutAndRefundTraces(t *testing.T) {
+	api := newTestAPI(t, &fakeTraceSource{
+		services: []string{"gateway", "payment-service"},
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "gateway", "POST /checkout", 120, false),
+			fakeTrace("2222222222222222", "gateway", "POST /refund", 40, false),
+			fakeTrace("3333333333333333", "gateway", "GET /health", 10, false),
+			fakeTrace("4444444444444444", "traceflow-api", "POST /api/demo/refund", 30, false),
+		},
+	}, fakeStatuses{})
+
+	snapshot, err := api.loadSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("loadSnapshot() error = %v", err)
+	}
+	if len(snapshot.traces) != 3 || len(snapshot.summaries) != 3 {
+		t.Fatalf("snapshot traces/summaries = %d/%d, want 3/3 checkout and refund traces",
+			len(snapshot.traces), len(snapshot.summaries))
+	}
+	checkout, refund := 0, 0
+	for _, summary := range snapshot.summaries {
+		switch {
+		case isCheckoutTrace(summary):
+			checkout++
+		case isRefundTrace(summary):
+			refund++
+		default:
+			t.Errorf("non-demo snapshot trace: %+v", summary)
+		}
+	}
+	if checkout != 1 || refund != 2 {
+		t.Errorf("snapshot checkout/refund traces = %d/%d, want 1/2", checkout, refund)
+	}
+	if snapshot.fetchedCount != 4 {
+		t.Errorf("fetchedCount = %d, want 4 upstream traces", snapshot.fetchedCount)
+	}
+}
+
 func TestSnapshotDoesNotCacheErrors(t *testing.T) {
 	source := &fakeTraceSource{
 		services: []string{"gateway"},
@@ -469,8 +507,9 @@ func TestOverviewComputesMetricsFromCheckoutTracesOnly(t *testing.T) {
 		traces: []models.TraceDetail{
 			fakeTrace("1111111111111111", "gateway", "POST /checkout", 100, false),
 			fakeTrace("2222222222222222", "gateway", "POST /checkout", 200, true),
-			fakeTrace("3333333333333333", "gateway", "GET /health", 900, false),
-			fakeTrace("4444444444444444", "traceflow-api", "PUT /api/demo/config", 900, true),
+			fakeTrace("3333333333333333", "gateway", "POST /refund", 5000, true),
+			fakeTrace("4444444444444444", "gateway", "GET /health", 900, false),
+			fakeTrace("5555555555555555", "traceflow-api", "PUT /api/demo/config", 900, true),
 		},
 	}, fakeStatuses{})
 
@@ -503,13 +542,20 @@ func TestOverviewComputesMetricsFromCheckoutTracesOnly(t *testing.T) {
 	if overview.MetricsPartial {
 		t.Errorf("metricsPartial = true, want false")
 	}
-	if len(overview.RecentTraces) != 2 {
-		t.Fatalf("len(recentTraces) = %d, want 2", len(overview.RecentTraces))
+	if len(overview.RecentTraces) != 3 {
+		t.Fatalf("len(recentTraces) = %d, want 3 demo traces", len(overview.RecentTraces))
 	}
+	refundSeen := false
 	for _, summary := range overview.RecentTraces {
-		if !isCheckoutTrace(summary) {
-			t.Errorf("non-checkout trace returned: %+v", summary)
+		if !isDemoTrace(summary) {
+			t.Errorf("non-demo trace returned: %+v", summary)
 		}
+		if isRefundTrace(summary) {
+			refundSeen = true
+		}
+	}
+	if !refundSeen {
+		t.Errorf("recentTraces = %+v, want the refund trace included", overview.RecentTraces)
 	}
 }
 
@@ -550,7 +596,7 @@ func TestOverviewComputesNearestRankPercentiles(t *testing.T) {
 	}
 }
 
-func TestTracesReturnsOnlyCheckoutTraces(t *testing.T) {
+func TestTracesReturnsOnlyDemoTraces(t *testing.T) {
 	api := newTestAPI(t, &fakeTraceSource{
 		traces: []models.TraceDetail{
 			fakeTrace("1111111111111111", "traceflow-api", "POST /api/demo/checkout", 120, false),
@@ -558,6 +604,9 @@ func TestTracesReturnsOnlyCheckoutTraces(t *testing.T) {
 			fakeTrace("3333333333333333", "gateway", "GET /health", 10, false),
 			fakeTrace("4444444444444444", "traceflow-api", "PUT /api/demo/config", 10, false),
 			fakeTrace("5555555555555555", "payment-service", "POST /charge", 10, false),
+			fakeTrace("6666666666666666", "traceflow-api", "POST /api/demo/refund", 40, false),
+			fakeTrace("7777777777777777", "gateway", "POST /refund", 30, false),
+			fakeTrace("8888888888888888", "traceflow-api", "demo.refund", 20, false),
 		},
 	}, fakeStatuses{})
 
@@ -571,13 +620,80 @@ func TestTracesReturnsOnlyCheckoutTraces(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &summaries); err != nil {
 		t.Fatalf("decode traces: %v", err)
 	}
-	if len(summaries) != 2 {
-		t.Fatalf("len(traces) = %d, want 2 checkout traces: %+v", len(summaries), summaries)
+	if len(summaries) != 5 {
+		t.Fatalf("len(traces) = %d, want 5 demo traces: %+v", len(summaries), summaries)
 	}
+	checkout, refund := 0, 0
 	for _, summary := range summaries {
-		if !isCheckoutTrace(summary) {
-			t.Errorf("non-checkout trace returned: %+v", summary)
+		switch {
+		case isCheckoutTrace(summary):
+			checkout++
+		case isRefundTrace(summary):
+			refund++
+		default:
+			t.Errorf("non-demo trace returned: %+v", summary)
 		}
+	}
+	if checkout != 2 || refund != 3 {
+		t.Errorf("checkout/refund traces = %d/%d, want 2/3", checkout, refund)
+	}
+}
+
+func TestTracesFiltersByFlow(t *testing.T) {
+	api := newTestAPI(t, &fakeTraceSource{
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "traceflow-api", "POST /api/demo/checkout", 120, false),
+			fakeTrace("2222222222222222", "gateway", "POST /checkout", 80, false),
+			fakeTrace("3333333333333333", "traceflow-api", "POST /api/demo/refund", 40, false),
+			fakeTrace("4444444444444444", "gateway", "POST /refund", 30, false),
+			fakeTrace("5555555555555555", "gateway", "GET /health", 10, false),
+		},
+	}, fakeStatuses{})
+
+	tests := []struct {
+		name string
+		flow string
+		want int
+	}{
+		{name: "default all", flow: "", want: 4},
+		{name: "explicit all", flow: "all", want: 4},
+		{name: "checkout", flow: "checkout", want: 2},
+		{name: "refund", flow: "refund", want: 2},
+		{name: "case insensitive", flow: "REFUND", want: 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			target := "/api/traces"
+			if test.flow != "" {
+				target += "?flow=" + url.QueryEscape(test.flow)
+			}
+			recorder := httptest.NewRecorder()
+			api.traces(recorder, httptest.NewRequest(http.MethodGet, target, nil))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d (body %q)", recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+			var summaries []models.TraceSummary
+			if err := json.Unmarshal(recorder.Body.Bytes(), &summaries); err != nil {
+				t.Fatalf("decode traces: %v", err)
+			}
+			if len(summaries) != test.want {
+				t.Fatalf("len(traces) = %d, want %d: %+v", len(summaries), test.want, summaries)
+			}
+			for _, summary := range summaries {
+				if !matchesFlow(summary, strings.ToLower(test.flow)) {
+					t.Errorf("summary %+v does not match flow %q", summary, test.flow)
+				}
+			}
+		})
+	}
+
+	recorder := httptest.NewRecorder()
+	api.traces(recorder, httptest.NewRequest(http.MethodGet, "/api/traces?flow=payment", nil))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("invalid flow status = %d, want %d (body %q)", recorder.Code, http.StatusBadRequest, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "flow must be checkout, refund, or all") {
+		t.Errorf("invalid flow body = %q, want a flow validation error", recorder.Body.String())
 	}
 }
 
@@ -611,6 +727,33 @@ func TestTracesWithTagsUsesDirectJaegerQuery(t *testing.T) {
 	if source.findCalls != 1 || source.lastFilter != filter || source.lastLimit != 5 || source.lastService != "" {
 		t.Errorf("upstream query = calls %d, service %q, filter %q, limit %d; want the direct tags query",
 			source.findCalls, source.lastService, source.lastFilter, source.lastLimit)
+	}
+}
+
+func TestTracesWithTagsAppliesFlowFilter(t *testing.T) {
+	api := newTestAPI(t, &fakeTraceSource{
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "gateway", "POST /checkout", 120, false),
+			fakeTrace("2222222222222222", "gateway", "POST /refund", 40, false),
+			fakeTrace("3333333333333333", "gateway", "GET /health", 10, false),
+		},
+	}, fakeStatuses{})
+	filter := `{"query.service_name":"gateway"}`
+
+	for flow, wantTraceID := range map[string]string{"refund": "2222222222222222", "checkout": "1111111111111111"} {
+		recorder := httptest.NewRecorder()
+		target := "/api/traces?flow=" + flow + "&tags=" + url.QueryEscape(filter)
+		api.traces(recorder, httptest.NewRequest(http.MethodGet, target, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("flow %q status = %d, want %d (body %q)", flow, recorder.Code, http.StatusOK, recorder.Body.String())
+		}
+		var summaries []models.TraceSummary
+		if err := json.Unmarshal(recorder.Body.Bytes(), &summaries); err != nil {
+			t.Fatalf("decode %s traces: %v", flow, err)
+		}
+		if len(summaries) != 1 || summaries[0].TraceID != wantTraceID {
+			t.Fatalf("flow %q traces = %+v, want only %s", flow, summaries, wantTraceID)
+		}
 	}
 }
 
@@ -711,6 +854,61 @@ func TestIsCheckoutTraceFiltersDemoControlRequests(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := isCheckoutTrace(test.summary); got != test.want {
 				t.Errorf("isCheckoutTrace() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestIsRefundTraceMatchesRefundRoots(t *testing.T) {
+	tests := []struct {
+		name    string
+		summary models.TraceSummary
+		want    bool
+	}{
+		{
+			name:    "direct Gateway refund",
+			summary: models.TraceSummary{RootService: "gateway", RootOperation: "POST /refund"},
+			want:    true,
+		},
+		{
+			name:    "API-triggered refund",
+			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "POST /api/demo/refund"},
+			want:    true,
+		},
+		{
+			name:    "refund root span",
+			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "demo.refund"},
+			want:    true,
+		},
+		{
+			name:    "direct Gateway checkout",
+			summary: models.TraceSummary{RootService: "gateway", RootOperation: "POST /checkout"},
+			want:    false,
+		},
+		{
+			name:    "API-triggered checkout",
+			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "POST /api/demo/checkout"},
+			want:    false,
+		},
+		{
+			name:    "order refund service span is not a root",
+			summary: models.TraceSummary{RootService: "order-service", RootOperation: "POST /refund"},
+			want:    false,
+		},
+		{
+			name:    "health request",
+			summary: models.TraceSummary{RootService: "gateway", RootOperation: "GET /health"},
+			want:    false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isRefundTrace(test.summary); got != test.want {
+				t.Errorf("isRefundTrace() = %t, want %t", got, test.want)
+			}
+			if got := isDemoTrace(test.summary); got != (test.want || isCheckoutTrace(test.summary)) {
+				t.Errorf("isDemoTrace() = %t, does not agree with the flow classifiers", got)
 			}
 		})
 	}

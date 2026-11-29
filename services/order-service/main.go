@@ -176,6 +176,82 @@ func run() error {
 		})
 	})
 
+	mux.HandleFunc("POST /refund", func(w http.ResponseWriter, r *http.Request) {
+
+		tracer := otel.Tracer("order-service")
+
+		ctx, span := tracer.Start(r.Context(), "order.refund")
+		defer span.End()
+
+		// Default to failed; the success path overwrites the result once the
+		// refund is confirmed.
+		span.SetAttributes(attribute.String("order.refund_result", "failed"))
+
+		result := callDownstream(ctx, client, "payment", paymentURL+"/refund")
+
+		// A zero status means the request never reached the service, so only
+		// record a status for a downstream that actually answered.
+		if result.statusCode != 0 {
+			span.SetAttributes(attribute.Int("order.payment_status", result.statusCode))
+		}
+
+		if result.err != nil {
+			err := fmt.Errorf("payment service call failed: %w", result.err)
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "payment service unavailable",
+				"details": result.err.Error(),
+			})
+			return
+		}
+
+		if result.statusCode != http.StatusOK {
+			err := fmt.Errorf("payment refund returned status %d", result.statusCode)
+			span.SetStatus(codes.Error, err.Error())
+			span.RecordError(err)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(result.statusCode)
+			if _, err := w.Write(result.body); err != nil {
+				log.Printf("order-service: write downstream response: %v", err)
+			}
+			return
+		}
+
+		var paymentResult map[string]interface{}
+		if err := json.Unmarshal(result.body, &paymentResult); err != nil {
+			decodeErr := fmt.Errorf("decode payment refund response: %w", err)
+			span.SetStatus(codes.Error, decodeErr.Error())
+			span.RecordError(decodeErr)
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error":   "invalid payment refund response",
+				"details": decodeErr.Error(),
+			})
+			return
+		}
+
+		paymentStatus, _ := paymentResult["status"].(string)
+		if paymentStatus == "" {
+			paymentStatus = "unknown"
+		}
+
+		orderID := fmt.Sprintf("ORD-%d", time.Now().UnixMilli())
+		span.SetAttributes(
+			attribute.String("order.refund_result", "refunded"),
+			attribute.String("order.refund_status", paymentStatus),
+			attribute.String("order.id", orderID),
+		)
+		if refundID, ok := paymentResult["refundId"].(string); ok && refundID != "" {
+			span.SetAttributes(attribute.String("order.refund_id", refundID))
+		}
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":  "refunded",
+			"orderId": orderID,
+			"payment": paymentResult,
+		})
+	})
+
 	handler := otelhttp.NewHandler(
 		mux,
 		"order.server",

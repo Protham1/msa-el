@@ -88,6 +88,9 @@ func main() {
 	}
 	go func() {
 		<-ctx.Done()
+		// Stop the live traffic loop before draining the server so it cannot
+		// outlive the process.
+		api.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -104,10 +107,13 @@ func main() {
 	}
 }
 
-// shouldTraceServerRequest limits server spans to checkout requests. The CORS
-// preflight for the same path must not create a trace.
+// shouldTraceServerRequest limits server spans to demo checkout and refund
+// requests. The CORS preflight for the same paths must not create a trace.
 func shouldTraceServerRequest(r *http.Request) bool {
-	return r.Method == http.MethodPost && r.URL.Path == "/api/demo/checkout"
+	if r.Method != http.MethodPost {
+		return false
+	}
+	return r.URL.Path == "/api/demo/checkout" || r.URL.Path == "/api/demo/refund"
 }
 
 // shouldTraceOutboundRequest keeps simulator control-plane calls out of the

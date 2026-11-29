@@ -133,3 +133,17 @@ type SeedResult struct {
 	TraceIDs []string         `json:"traceIds"`
 	Runs     []CheckoutResult `json:"runs"`
 }
+
+// TrafficStatus is the live checkout generator state shared with the
+// dashboard. StartedAt and StopsAt are omitted until a run has been started;
+// LastError is omitted while no checkout has failed.
+type TrafficStatus struct {
+	Running         bool    `json:"running"`
+	RatePerSecond   float64 `json:"ratePerSecond"`
+	DurationSeconds int     `json:"durationSeconds"`
+	StartedAt       string  `json:"startedAt,omitempty"`
+	StopsAt         string  `json:"stopsAt,omitempty"`
+	Generated       int     `json:"generated"`
+	Failed          int     `json:"failed"`
+	LastError       string  `json:"lastError,omitempty"`
+}
