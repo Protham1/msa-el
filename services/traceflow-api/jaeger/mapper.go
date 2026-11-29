@@ -143,8 +143,12 @@ func Summarize(trace models.TraceDetail) models.TraceSummary {
 	sort.Strings(serviceNames)
 
 	rootOperation, rootService := "", ""
+	scenario, phase := "", ""
 	if len(roots) > 0 {
-		rootOperation, rootService = roots[0].OperationName, roots[0].ServiceName
+		root := roots[0]
+		rootOperation, rootService = root.OperationName, root.ServiceName
+		scenario, _ = root.Attributes["demo.scenario"].(string)
+		phase, _ = root.Attributes["demo.phase"].(string)
 	}
 	return models.TraceSummary{
 		TraceID:       trace.TraceID,
@@ -155,6 +159,8 @@ func Summarize(trace models.TraceDetail) models.TraceSummary {
 		SpanCount:     len(trace.Spans),
 		ServiceNames:  serviceNames,
 		HasError:      hasError,
+		Scenario:      scenario,
+		Phase:         phase,
 	}
 }
 

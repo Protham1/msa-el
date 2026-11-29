@@ -116,6 +116,71 @@ func TestMapTraceDataUsesAttributesForErrorStatus(t *testing.T) {
 	}
 }
 
+func TestSummarizeReadsScenarioTagsFromRootSpan(t *testing.T) {
+	trace := models.TraceDetail{
+		TraceID:    "0123456789abcdef",
+		DurationMs: 25,
+		StartTime:  "2026-11-30T12:00:00Z",
+		Spans: []models.Span{
+			{
+				SpanID:            "root",
+				ServiceName:       "traceflow-api",
+				OperationName:     "demo.checkout",
+				StartTimeUnixNano: "1000000",
+				DurationMs:        25,
+				Status:            models.SpanStatusOK,
+				Attributes: map[string]any{
+					"demo.scenario": "slow-payment",
+					"demo.phase":    "fault",
+				},
+			},
+			{
+				SpanID:            "child",
+				ParentSpanID:      "root",
+				ServiceName:       "gateway",
+				OperationName:     "POST /checkout",
+				StartTimeUnixNano: "1000001",
+				DurationMs:        20,
+				Status:            models.SpanStatusOK,
+				Attributes: map[string]any{
+					"demo.scenario": "ignored",
+					"demo.phase":    "ignored",
+				},
+			},
+		},
+	}
+
+	summary := Summarize(trace)
+	if summary.RootService != "traceflow-api" || summary.RootOperation != "demo.checkout" {
+		t.Errorf("root = %s/%s, want demo.checkout/traceflow-api", summary.RootOperation, summary.RootService)
+	}
+	if summary.Scenario != "slow-payment" {
+		t.Errorf("scenario = %q, want slow-payment from the root span", summary.Scenario)
+	}
+	if summary.Phase != "fault" {
+		t.Errorf("phase = %q, want fault from the root span", summary.Phase)
+	}
+}
+
+func TestSummarizeLeavesScenarioTagsEmptyWithoutRootAttributes(t *testing.T) {
+	trace := models.TraceDetail{
+		TraceID: "0123456789abcdef",
+		Spans: []models.Span{{
+			SpanID:            "root",
+			ServiceName:       "gateway",
+			OperationName:     "POST /checkout",
+			StartTimeUnixNano: "1000000",
+			DurationMs:        10,
+			Status:            models.SpanStatusOK,
+		}},
+	}
+
+	summary := Summarize(trace)
+	if summary.Scenario != "" || summary.Phase != "" {
+		t.Errorf("scenario/phase = %q/%q, want empty without demo tags", summary.Scenario, summary.Phase)
+	}
+}
+
 func TestDependenciesFromTracesUsesCrossServiceParentChildSpans(t *testing.T) {
 	traces := []models.TraceDetail{
 		{Spans: []models.Span{

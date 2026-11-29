@@ -20,6 +20,8 @@ func TestShouldTraceServerRequest(t *testing.T) {
 	}{
 		{name: "checkout", method: http.MethodPost, path: "/api/demo/checkout", want: true},
 		{name: "checkout preflight", method: http.MethodOptions, path: "/api/demo/checkout", want: false},
+		{name: "scenario run", method: http.MethodPost, path: "/api/demo/scenarios/slow-payment/run", want: false},
+		{name: "seed", method: http.MethodPost, path: "/api/demo/seed", want: false},
 		{name: "overview", method: http.MethodGet, path: "/api/overview", want: false},
 		{name: "demo config", method: http.MethodPut, path: "/api/demo/config", want: false},
 	}

@@ -17,6 +17,8 @@ type TraceSummary struct {
 	SpanCount     int      `json:"spanCount"`
 	ServiceNames  []string `json:"serviceNames"`
 	HasError      bool     `json:"hasError"`
+	Scenario      string   `json:"scenario,omitempty"`
+	Phase         string   `json:"phase,omitempty"`
 }
 
 type Span struct {
@@ -107,4 +109,26 @@ type CheckoutResult struct {
 	TraceID           string `json:"traceId,omitempty"`
 	GatewayResponse   any    `json:"gatewayResponse,omitempty"`
 	Error             string `json:"error,omitempty"`
+}
+
+// Scenario is one fault preset the demo can apply before running a checkout.
+type Scenario struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	Config      DemoConfig `json:"config"`
+}
+
+// ScenarioRun is the result of a baseline checkout followed by the same
+// checkout with a fault scenario applied.
+type ScenarioRun struct {
+	Scenario Scenario       `json:"scenario"`
+	Baseline CheckoutResult `json:"baseline"`
+	Fault    CheckoutResult `json:"fault"`
+}
+
+// SeedResult is the result of warming Jaeger with independent checkouts.
+type SeedResult struct {
+	TraceIDs []string         `json:"traceIds"`
+	Runs     []CheckoutResult `json:"runs"`
 }

@@ -18,6 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"traceflow/traceflow-api/jaeger"
 	"traceflow/traceflow-api/models"
@@ -157,6 +160,9 @@ func (a *API) Handler(allowedOrigins []string) http.Handler {
 	mux.HandleFunc("POST /api/demo/checkout", a.checkout)
 	mux.HandleFunc("GET /api/demo/config", a.getDemoConfig)
 	mux.HandleFunc("PUT /api/demo/config", a.putDemoConfig)
+	mux.HandleFunc("GET /api/demo/scenarios", a.scenarios)
+	mux.HandleFunc("POST /api/demo/scenarios/{scenarioID}/run", a.runScenario)
+	mux.HandleFunc("POST /api/demo/seed", a.seed)
 
 	return cors(mux, allowedOrigins)
 }
@@ -521,42 +527,89 @@ func isCheckoutTrace(summary models.TraceSummary) bool {
 }
 
 func (a *API) checkout(w http.ResponseWriter, r *http.Request) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, a.urls.Gateway+"/checkout", nil)
+	result, err := a.performCheckout(r.Context(), "", "")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create Gateway request"})
+		log.Printf("demo checkout: %v", err)
+		message := result.Error
+		if message == "" {
+			message = "checkout failed"
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": message})
 		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// performCheckout calls the Gateway and maps its response into a
+// CheckoutResult. A manual checkout already runs inside a server span, so that
+// span is reused and tagged. Scenario and seed runs have no incoming span, so
+// they get their own root demo.checkout trace that the UI can compare.
+func (a *API) performCheckout(ctx context.Context, scenario, phase string) (models.CheckoutResult, error) {
+	span := trace.SpanFromContext(ctx)
+	if !span.SpanContext().IsValid() {
+		ctx, span = otel.Tracer("traceflow-api").Start(ctx, "demo.checkout")
+		defer span.End()
+	}
+
+	attributes := []attribute.KeyValue{attribute.String("demo.scenario", scenario)}
+	if phase != "" {
+		attributes = append(attributes, attribute.String("demo.phase", phase))
+	}
+	span.SetAttributes(attributes...)
+
+	fail := func(result models.CheckoutResult, err error) (models.CheckoutResult, error) {
+		span.SetAttributes(
+			attribute.Bool("demo.checkout.success", false),
+			attribute.Int("demo.checkout.gateway_status", result.GatewayStatusCode),
+		)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return result, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.urls.Gateway+"/checkout", nil)
+	if err != nil {
+		return fail(models.CheckoutResult{Error: "could not create Gateway request"}, err)
 	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		log.Printf("demo checkout: Gateway request failed: %v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Gateway service unavailable"})
-		return
+		return fail(models.CheckoutResult{Error: "Gateway service unavailable"}, err)
 	}
 	defer resp.Body.Close()
+
+	result := models.CheckoutResult{
+		Success:           resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices,
+		GatewayStatusCode: resp.StatusCode,
+		TraceID:           traceIDFromContext(ctx),
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestBody))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not read Gateway response"})
-		return
+		return fail(models.CheckoutResult{
+			GatewayStatusCode: resp.StatusCode,
+			TraceID:           traceIDFromContext(ctx),
+			Error:             "could not read Gateway response",
+		}, err)
 	}
-
-	var gatewayResponse any
 	if len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, &gatewayResponse); err != nil {
-			gatewayResponse = string(body)
+		if err := json.Unmarshal(body, &result.GatewayResponse); err != nil {
+			result.GatewayResponse = string(body)
 		}
 	}
-	result := models.CheckoutResult{
-		Success:           resp.StatusCode >= 200 && resp.StatusCode < 300,
-		GatewayStatusCode: resp.StatusCode,
-		TraceID:           traceIDFromContext(r.Context()),
-		GatewayResponse:   gatewayResponse,
-	}
+
+	span.SetAttributes(
+		attribute.Bool("demo.checkout.success", result.Success),
+		attribute.Int("demo.checkout.gateway_status", resp.StatusCode),
+	)
 	if result.Success {
 		result.Message = "checkout completed"
-	} else {
-		result.Error = "checkout failed"
+		return result, nil
 	}
-	writeJSON(w, http.StatusOK, result)
+
+	result.Error = "checkout failed"
+	err = fmt.Errorf("checkout failed with Gateway status %d", resp.StatusCode)
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	return result, nil
 }
 
 // demoConfigUpdate is one service configuration change in a multi-service
@@ -631,11 +684,35 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updates := []demoConfigUpdate{
+	config := models.DemoConfig{
+		Auth:      models.AuthConfig{DelayMs: *input.Auth.DelayMs, Failure: *input.Auth.Failure},
+		Payment:   models.PaymentConfig{DelayMs: *input.Payment.DelayMs, Failure: *input.Payment.Failure},
+		Inventory: models.InventoryConfig{DelayMs: *input.Inventory.DelayMs},
+	}
+	if err := a.applyDemoConfig(r.Context(), config, previous); err != nil {
+		log.Printf("update demo config: %v", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("could not update simulator configuration: %v", err),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, config)
+}
+
+// applyDemoConfig applies a full simulator configuration, restoring the
+// previous config if any service update fails.
+func (a *API) applyDemoConfig(ctx context.Context, config, previous models.DemoConfig) error {
+	return a.applyDemoConfigUpdates(ctx, a.demoConfigUpdates(config), previous)
+}
+
+// demoConfigUpdates builds one update per simulator so scenario presets and
+// manual configuration changes share the same apply and rollback path.
+func (a *API) demoConfigUpdates(config models.DemoConfig) []demoConfigUpdate {
+	return []demoConfigUpdate{
 		{
 			service:  "Auth",
 			endpoint: a.urls.Auth + "/config",
-			payload:  map[string]any{"delayMs": *input.Auth.DelayMs, "failure": *input.Auth.Failure},
+			payload:  map[string]any{"delayMs": config.Auth.DelayMs, "failure": config.Auth.Failure},
 			restore: func(previous models.DemoConfig) any {
 				return map[string]any{"delayMs": previous.Auth.DelayMs, "failure": previous.Auth.Failure}
 			},
@@ -643,7 +720,7 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 		{
 			service:  "Payment",
 			endpoint: a.urls.Payment + "/config",
-			payload:  map[string]any{"delayMs": *input.Payment.DelayMs, "failure": *input.Payment.Failure},
+			payload:  map[string]any{"delayMs": config.Payment.DelayMs, "failure": config.Payment.Failure},
 			restore: func(previous models.DemoConfig) any {
 				return map[string]any{"delayMs": previous.Payment.DelayMs, "failure": previous.Payment.Failure}
 			},
@@ -651,24 +728,12 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 		{
 			service:  "Inventory",
 			endpoint: a.urls.Inventory + "/config",
-			payload:  map[string]any{"delayMs": *input.Inventory.DelayMs},
+			payload:  map[string]any{"delayMs": config.Inventory.DelayMs},
 			restore: func(previous models.DemoConfig) any {
 				return map[string]any{"delayMs": previous.Inventory.DelayMs}
 			},
 		},
 	}
-	if err := a.applyDemoConfigUpdates(r.Context(), updates, previous); err != nil {
-		log.Printf("update demo config: %v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{
-			"error": fmt.Sprintf("could not update simulator configuration: %v", err),
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, models.DemoConfig{
-		Auth:      models.AuthConfig{DelayMs: *input.Auth.DelayMs, Failure: *input.Auth.Failure},
-		Payment:   models.PaymentConfig{DelayMs: *input.Payment.DelayMs, Failure: *input.Payment.Failure},
-		Inventory: models.InventoryConfig{DelayMs: *input.Inventory.DelayMs},
-	})
 }
 
 // applyDemoConfigUpdates applies each update in order. If one fails, every

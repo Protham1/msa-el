@@ -681,8 +681,23 @@ func TestIsCheckoutTraceFiltersDemoControlRequests(t *testing.T) {
 			want:    true,
 		},
 		{
+			name:    "scenario or seed checkout root span",
+			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "demo.checkout"},
+			want:    true,
+		},
+		{
 			name:    "simulator configuration request",
 			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "PUT /api/demo/config"},
+			want:    false,
+		},
+		{
+			name:    "scenario run request",
+			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "POST /api/demo/scenarios/slow-payment/run"},
+			want:    false,
+		},
+		{
+			name:    "seed request",
+			summary: models.TraceSummary{RootService: "traceflow-api", RootOperation: "POST /api/demo/seed"},
 			want:    false,
 		},
 		{
