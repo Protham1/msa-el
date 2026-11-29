@@ -34,10 +34,23 @@ func main() {
 	}
 
 	gatewayURL := envOr("GATEWAY_URL", "http://localhost:8080")
+	authURL := envOr("AUTH_SERVICE_URL", "http://localhost:8081")
+	orderURL := envOr("ORDER_SERVICE_URL", "http://localhost:8082")
 	paymentURL := envOr("PAYMENT_SERVICE_URL", "http://localhost:8083")
 	inventoryURL := envOr("INVENTORY_SERVICE_URL", "http://localhost:8084")
+	urls := handlers.ServiceURLs{
+		Gateway:   gatewayURL,
+		Auth:      authURL,
+		Order:     orderURL,
+		Payment:   paymentURL,
+		Inventory: inventoryURL,
+	}
 	for name, serviceURL := range map[string]string{
-		"GATEWAY_URL": gatewayURL, "PAYMENT_SERVICE_URL": paymentURL, "INVENTORY_SERVICE_URL": inventoryURL,
+		"GATEWAY_URL":           gatewayURL,
+		"AUTH_SERVICE_URL":      authURL,
+		"ORDER_SERVICE_URL":     orderURL,
+		"PAYMENT_SERVICE_URL":   paymentURL,
+		"INVENTORY_SERVICE_URL": inventoryURL,
 	} {
 		if err := handlers.ValidateServiceURL(serviceURL); err != nil {
 			log.Fatalf("%s: %v", name, err)
@@ -48,7 +61,10 @@ func main() {
 		Timeout:   30 * time.Second,
 		Transport: otelhttp.NewTransport(http.DefaultTransport),
 	}
-	api := handlers.New(jaegerClient, gatewayURL, paymentURL, inventoryURL, outbound)
+	api, err := handlers.New(jaegerClient, urls, outbound)
+	if err != nil {
+		log.Fatalf("configure API: %v", err)
+	}
 	handler := otelhttp.NewHandler(
 		api.Handler(handlers.ParseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))),
 		"traceflow-api.server",

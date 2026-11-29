@@ -147,6 +147,8 @@ services:
       TRACEFLOW_API_PORT: "8090"
       JAEGER_QUERY_URL: http://jaeger:16686
       GATEWAY_URL: http://gateway:8080
+      AUTH_SERVICE_URL: http://auth-service:8081
+      ORDER_SERVICE_URL: http://order-service:8082
       PAYMENT_SERVICE_URL: http://payment-service:8083
       INVENTORY_SERVICE_URL: http://inventory-service:8084
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318
