@@ -4,21 +4,29 @@
 
 TraceFlow is a hands-on distributed-tracing demo. One checkout request crosses **five Go
 business services** and a **Go backend-for-frontend (BFF)**, and every hop is exported
-with OpenTelemetry to Jaeger v2. A React dashboard turns the trace into a waterfall, a
-service map, deterministic findings, and before/after comparisons.
+with OpenTelemetry to Jaeger v2. A shorter refund flow crosses four of those services. A
+React dashboard turns the traces into a waterfall, a draggable service map, deterministic
+findings, and before/after comparisons.
 
 Logs tell you what one service did. A trace tells you where one request spent its time
 across all of them.
 
 ## What this demonstrates
 
-- One trace ID shared by six independently running Go processes.
+- One trace ID shared by six independently running Go processes, plus a second refund
+  trace that spans four services sequentially.
 - W3C Trace Context propagation over HTTP (`traceparent`).
 - Sequential work (Gateway → Auth → Order) versus concurrent work (Order → Payment and
   Inventory in parallel goroutines).
+- A refund flow (API → Gateway → Order → Payment) with a `refund.settled` event.
 - **Self-time** bottlenecks: span duration minus the time covered by direct children.
+- **Critical path** highlighting on trace detail, derived from the spans Jaeger indexed.
 - Error propagation and error origin across service boundaries.
 - Fault injection with before/after comparison, without editing code.
+- A bounded **live traffic generator** that records sequential checkouts until its duration
+  ends or the API shuts down.
+- A **command palette** (`Cmd/Ctrl+K`) for navigation and demo actions.
+- A **draggable service map** with per-browser layout persistence and reset.
 - The difference between trace-derived telemetry and a live reachability probe.
 - Jaeger v2 persistence with Badger, plus the sampling and export limits of a demo.
 
@@ -30,7 +38,11 @@ across all of them.
 
 | Compare runs | Service map |
 | --- | --- |
-| ![Side-by-side trace comparison](docs/screenshots/compare.png) | ![Service map with sampled metrics](docs/screenshots/service-map.png) |
+| ![Side-by-side trace comparison](docs/screenshots/compare.png) | ![Draggable service map with sampled metrics and a selected service](docs/screenshots/service-map.png) |
+
+| Command palette | Mobile overview |
+| --- | --- |
+| ![Command palette with navigation and demo actions](docs/screenshots/command-palette.png) | ![Overview on a phone](docs/screenshots/overview-mobile.png) |
 
 <img src="docs/screenshots/trace-detail.png" alt="Trace detail with bottleneck, findings, waterfall, inspector, and span tree" width="900" />
 
@@ -61,8 +73,10 @@ all six Go services ── OTLP/HTTP :4318 ──▶ Jaeger (Badger storage)
 
 The five business services are `gateway`, `auth-service`, `order-service`,
 `payment-service`, and `inventory-service`. `traceflow-api` is the sixth Go module: it is
-the BFF that queries Jaeger, exposes the dashboard API, runs checkouts, and drives the
-simulators. The dashboard is a separate React/Vite module.
+the BFF that queries Jaeger, exposes the dashboard API, runs checkouts and refunds,
+generates live traffic, and drives the simulators. The dashboard is a separate React/Vite
+module. Checkout is Gateway → Auth → Order → {Payment, Inventory}; refund is
+Gateway → Order → Payment and skips Auth and Inventory.
 
 | Module | Port | Role |
 | --- | --- | --- |
@@ -71,7 +85,7 @@ simulators. The dashboard is a separate React/Vite module.
 | `order-service` | 8082 | Calls Payment and Inventory concurrently |
 | `payment-service` | 8083 | Simulated charge, with delay/failure controls |
 | `inventory-service` | 8084 | Simulated stock check, with a delay control |
-| `traceflow-api` | 8090 | BFF: Jaeger queries, dashboard API, scenarios, seeding |
+| `traceflow-api` | 8090 | BFF: Jaeger queries, dashboard API, scenarios, seeding, traffic |
 | `dashboard` | 5173 | React dashboard; nginx proxies `/api/*` to the BFF |
 
 In production mode (the Compose dashboard), the browser only talks to port `5173`.
@@ -190,15 +204,20 @@ question, or continue with the longer [classroom lab](docs/DEMO.md).
 | Route | Purpose |
 | --- | --- |
 | `/` | Overview, service health, checkout, simulator controls, Scenario lab |
-| `/services` | Service map with probe status and sampled latency |
-| `/traces` | Trace table, filters, search by trace ID |
-| `/traces/:traceId` | Waterfall, span tree, inspector, bottleneck, Findings |
+| `/services` | Draggable service map with probe status and sampled latency |
+| `/traces` | Trace table, service/scenario/duration/status filters, trace-ID open |
+| `/traces/:traceId` | Waterfall, span tree, inspector, bottleneck, Findings, critical path |
 | `/compare?left=<traceId>&right=<traceId>` | Side-by-side trace comparison |
+
+Press **Cmd/Ctrl+K** on any route to open the command palette: it navigates (including
+Compare), runs a checkout or refund, seeds samples, runs a scenario, starts or stops live
+traffic, refreshes the current route, and opens a recent trace.
 
 The **Findings** panel is deterministic: the same trace always produces the same
 findings. It can report error origin (or no error spans), the self-time bottleneck,
 concurrency savings, sequential hand-off, incomplete span collection, and unaccounted
-entry-point time. It shows at most five findings.
+entry-point time. It shows at most five findings. **Critical path** is a separate toggle;
+it highlights the chain of spans that explains the trace's wall-clock duration.
 
 ## Simulator controls
 
@@ -230,6 +249,49 @@ curl -s -X PUT http://localhost:8090/api/demo/config \
 
 The individual services also expose `GET`/`POST /config` (Auth on `:8081`, Payment on
 `:8083`, Inventory on `:8084`) for direct experiments.
+
+### Live traffic
+
+The BFF can run a bounded stream of checkouts. Both body fields are optional; the defaults
+are `ratePerSecond: 1` and `durationSeconds: 60`.
+
+```bash
+# Start: 2 checkouts per second for 30 seconds (202 Accepted)
+curl -s -X POST http://localhost:8090/api/demo/traffic \
+  -H 'Content-Type: application/json' \
+  -d '{"ratePerSecond":2,"durationSeconds":30}'
+
+# Poll status
+curl -s http://localhost:8090/api/demo/traffic
+
+# Stop early; this is idempotent
+curl -s -X DELETE http://localhost:8090/api/demo/traffic
+```
+
+`ratePerSecond` must be between `0.2` and `5`; `durationSeconds` must be between `10` and
+`900`. Invalid input returns 400, and a second start while a run is active returns 409.
+The status object contains `running`, `ratePerSecond`, `durationSeconds`, `startedAt`,
+`stopsAt`, `generated`, `failed`, and `lastError`. `startedAt` and `stopsAt` are omitted
+before the first run; `lastError` keeps the most recent failure message and is omitted
+until one occurs. `generated` counts attempts (including failures), and `failed` is the
+error subset.
+
+Checkouts run **sequentially**, so a slow checkout lowers the effective rate; the generator
+never overlaps two checkouts. Each run is labelled `demo.scenario=live` and
+`demo.phase=traffic`. It stops when the duration elapses, on `DELETE`, or when the API
+shuts down, and it does not survive an API restart. Polling the status creates no traces.
+
+### Refund flow
+
+`POST /api/demo/refund` calls Gateway `/refund`, which calls Order `/refund`, which calls
+Payment `/refund`. The API-triggered trace is 10 spans across 4 services and is strictly
+sequential: `refund.process` on Gateway, `order.refund` on Order, and `payment.refund` on
+Payment; Payment adds a `refund.settled` event before replying.
+
+Refunds honour the configured Payment delay with a 25 ms processing floor, but they
+**ignore** the Payment failure flag. Auth and Inventory are not called, so their simulator
+settings do not affect a refund. Refund traces appear in recent traces and
+`GET /api/traces`; the overview's checkout latency and count metrics stay checkout-only.
 
 ## Persistence and reset
 
@@ -318,6 +380,24 @@ Gateway calls Auth **then** Order. Order calls Payment and Inventory **concurren
 the order step costs roughly `max(payment, inventory)`, not their sum. That overlap is
 visible in the waterfall and is summarized by the concurrency finding.
 
+A refund through the BFF is a shorter, strictly sequential flow:
+
+```text
+traceflow-api  POST /api/demo/refund         (root)
+└── traceflow-api  HTTP POST
+    └── gateway  POST /refund
+        └── gateway  refund.process
+            └── gateway  HTTP POST
+                └── order-service  POST /refund
+                    └── order-service  order.refund
+                        └── order-service  HTTP POST
+                            └── payment-service  POST /refund
+                                └── payment-service  payment.refund  + refund.settled
+```
+
+That is 10 spans across 4 services. No Auth validation or Inventory check runs, so the
+refund trace is useful for contrasting a sequential chain with the checkout fan-out.
+
 ### Self-time and Findings
 
 Wall-clock duration alone can blame a parent for work done by its children. TraceFlow's
@@ -348,26 +428,42 @@ The BFF serves JSON on `http://localhost:8090` (or same-origin under
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/health` | API health; also checks Jaeger reachability |
-| `GET` | `/api/overview` | Overview metrics, p50/p95, recent checkout traces |
+| `GET` | `/api/overview` | Checkout metrics, p50/p95, recent demo traces |
 | `GET` | `/api/services` | Canonical services with probe-backed status |
-| `GET` | `/api/traces` | Checkout trace summaries; `limit`, `service`, `tags` |
+| `GET` | `/api/traces` | Demo trace summaries; `limit`, `service`, `tags`, `flow` |
 | `GET` | `/api/traces/{traceID}` | Full trace detail and spans |
 | `GET` | `/api/dependencies` | Service graph with sampled node latency/counts |
 | `POST` | `/api/demo/checkout` | Run one checkout through Gateway |
+| `POST` | `/api/demo/refund` | Run one refund through Gateway |
 | `GET` | `/api/demo/config` | Read Auth, Payment, and Inventory settings |
 | `PUT` | `/api/demo/config` | Apply a full simulator configuration |
 | `GET` | `/api/demo/scenarios` | List scenario presets |
 | `POST` | `/api/demo/scenarios/{id}/run` | Capture baseline + fault checkouts for a preset |
 | `POST` | `/api/demo/seed?count=N` | Apply baseline and run 1–10 checkouts |
+| `GET` | `/api/demo/traffic` | Live traffic status |
+| `POST` | `/api/demo/traffic` | Start live traffic (202, 409, or 400) |
+| `DELETE` | `/api/demo/traffic` | Stop live traffic; idempotent |
 
 Notes:
 
-- Trace search and overview cover the previous **24 hours** and only include checkout
-  traces; health/config control-plane requests are filtered before export.
-- The BFF caches one shared checkout snapshot for about **2 seconds**, so the overview,
-  service/dependency metrics, and unfiltered trace searches agree with each other.
+- Trace search covers the previous **24 hours** and includes checkout and refund demo
+  traces; health, config, and traffic-control requests are filtered before export.
+  Overview duration, error, p50, and p95 metrics remain checkout-only, while recent traces
+  include both flows.
+- The BFF caches one shared demo snapshot for about **2 seconds**, covering checkout and
+  refund traces, so the overview, service/dependency metrics, and unfiltered trace
+  searches agree with each other. Overview metrics apply the checkout filter after the
+  snapshot is built.
 - `GET /api/traces` defaults to 20 results (maximum 1,000). `tags` is a Jaeger v3
-  structured filter encoded as JSON.
+  structured filter encoded as JSON. `flow` accepts `checkout`, `refund`, or `all`
+  (default `all`); any other value returns 400.
+- A successful refund returns the same result shape as a checkout (`success`,
+  `gatewayStatusCode`, `traceId`, `message`). The API-triggered trace starts at
+  `POST /api/demo/refund`; refunds read the Payment delay but ignore `payment.failure`.
+- Live traffic accepts empty fields, uses `1`/`60` by default, and returns 202 on start,
+  409 while a run is active, and 400 for invalid bounds. `generated` includes failures;
+  `failed` is the subset. Starting or stopping traffic creates no trace; the generated
+  checkouts do.
 - Scenario runs return `baseline` and `fault` checkout results, each with a `traceId`.
   An unknown scenario ID returns 404.
 - `PUT /api/demo/config` requires all fields (`auth.delayMs`, `auth.failure`,
@@ -438,7 +534,11 @@ targets are optional; each command can be run directly from its module directory
 
 CI (`.github/workflows/ci.yml`) runs a Go matrix over all six modules (`go vet`, `go test`,
 `go build`), the dashboard job (`npm ci`, `npm test`, `npm run build`), and
-`docker compose config --quiet` on every push and pull request. See
+`docker compose config --quiet` on every push and pull request. Go handler tests cover the
+live traffic bounds and lifecycle (including duplicate start, stop, and API close) and the
+refund path; running `go test -race ./...` in `services/traceflow-api` also exercises the
+generator's shared state. Vitest covers the critical-path and span-search helpers. Exact
+test counts are not listed here because they change. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for repository conventions and the scenario/compare
 workflow.
 
@@ -535,20 +635,33 @@ TraceFlow is a **local teaching demo**, not a production service.
 - Auth, Payment, and Inventory are simulators. No real payment, stock, or identity system
   is involved.
 - Overview metrics and service latency/counts are **sampled**. The API scans at most the
-  newest 1,000 traces in the 24-hour window, then keeps checkout traces. When that
-  upstream page is full, `metricsPartial` is `true`, `totalTraces` is `null`, and
-  `sampleCount` describes the checkout traces actually used.
+  newest 1,000 traces in the 24-hour window, then keeps checkout and refund demo traces.
+  When that upstream page is full, `metricsPartial` is `true` and `totalTraces` is `null`.
+  `sampleCount`, `totalTraces`, and the overview percentiles describe the checkout traces
+  actually used; refunds are excluded from those metrics but included in recent traces
+  and sampled service/dependency counts.
 - Service status is a **TCP reachability probe** (750 ms timeout, 5 s cache), not an HTTP
   health check. It deliberately creates no spans. A service can be TCP-reachable while
   its application-level behavior is degraded.
 - Spans are exported in batches (1 s batch timeout per service). A just-finished trace can
   be incomplete for a few seconds; `/api/traces` may lag and the dashboard refetches recent
   traces. "Not indexed yet" is normal, not proof of data loss.
-- Trace search covers only the previous 24 hours and only checkout traces. Health and
-  config requests are filtered out to keep the teaching data clean.
-- The Findings completeness heuristic expects a healthy checkout shape (about 16 spans /
-  6 services). A failure that short-circuits before the fan-out can legitimately look
-  "incomplete"; the missing downstream services are the signal.
+- Trace search covers only the previous 24 hours and only checkout and refund demo traces.
+  Health, config, and traffic-control requests are filtered out to keep the teaching data
+  clean.
+- The Findings completeness heuristic recognizes the healthy checkout shape (about
+  16 spans / 6 services), a direct gateway checkout (14/5), an API-triggered refund
+  (10/4), and a direct gateway refund (8/3). A failure that short-circuits before the
+  fan-out can still legitimately look "incomplete"; for failures the missing downstream
+  services are the signal.
+- Refunds ignore the Payment failure flag and apply a 25 ms processing floor to the
+  configured Payment delay. A payment-failure scenario breaks checkouts, not refunds.
+- Live traffic is a bounded local demo generator (0.2–5 checkouts/s, 10–900 s), not a load
+  test. Checkouts run sequentially, so the effective rate drops when a checkout is slow.
+  It stops with the API and does not resume after a restart.
+- The service map layout is stored in browser `localStorage`, separately for the desktop
+  and compact layouts. Another browser, a different profile, or cleared site data starts
+  from the default arrangement.
 - Simulator state is in-process. Restarting a service resets it to environment defaults;
   scenario runs intentionally leave their fault active.
 - Jaeger uses single-node Badger storage with a 30-day TTL. There is no backup, replication,

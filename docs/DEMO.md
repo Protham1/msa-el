@@ -1,7 +1,7 @@
 # TraceFlow demo lab
 
 A self-guided or classroom walkthrough of the TraceFlow tracing demo. It takes about
-25–35 minutes and assumes the Compose stack is running. Every timing is approximate; the
+35–45 minutes and assumes the Compose stack is running. Every timing is approximate; the
 local stack adds a little overhead. No screenshots are included yet — run the stack and
 follow along.
 
@@ -21,9 +21,14 @@ the same thing. Open the dashboard at <http://localhost:5173>.
 | Route | What it shows |
 | --- | --- |
 | `/` | Overview, checkout, simulator controls, Scenario lab |
-| `/traces` | Checkout trace list and filters |
-| `/traces/<traceId>` | Waterfall, span tree, inspector, bottleneck, Findings |
+| `/services` | Draggable service map, probe status, sampled latency |
+| `/traces` | Checkout and refund trace list, service/scenario/duration/status filters, trace-ID open |
+| `/traces/<traceId>` | Waterfall, span tree, inspector, bottleneck, Findings, critical path |
 | `/compare?left=<traceId>&right=<traceId>` | Two traces side by side |
+
+Press **Cmd/Ctrl+K** on any route for the command palette: navigate, run a checkout or
+refund, seed samples, run a scenario, start or stop live traffic, refresh, or open a recent
+trace. Arrow keys move the selection, Enter runs it, and Escape closes the palette.
 
 ### Scenario IDs
 
@@ -56,12 +61,16 @@ non-baseline scenario leaves its fault active; running `baseline` resets the sim
   time), not simply the longest wall-clock span.
 - **Findings**: deterministic explanations of error origin, bottleneck, concurrency,
   sequential hand-off, incomplete collection, and entry-point self-time.
+- **Critical path**: a toggle that highlights the chain of spans explaining the trace's
+  wall-clock duration.
 - **Compare**: duration, span count, service timing (earliest span per service), and each
   side's bottleneck; numeric deltas are right minus left.
 
 An API-triggered checkout normally has **about 16 spans across 6 services**. A direct
 `POST http://localhost:8080/checkout` normally has **14 spans across 5 services** because
-the BFF spans are absent.
+the BFF spans are absent. An API-triggered refund has **10 spans across 4 services**; a
+direct `POST http://localhost:8080/refund` has **8 spans across 3 services**. Findings
+recognizes all four shapes, so a complete refund is not reported as still collecting.
 
 ## Exercises
 
@@ -183,6 +192,87 @@ concurrency saving at `order-service`.
 **Answer:** Compare shows why adding work to a parallel branch does not necessarily add
 the same amount to end-to-end latency; you must inspect the critical path.
 
+### 9. Generate live traffic and inspect a live trace
+
+**Setup:** with the stack healthy, start a 30-second run at 2 checkouts per second:
+
+```bash
+curl -s -X POST http://localhost:8090/api/demo/traffic \
+  -H 'Content-Type: application/json' \
+  -d '{"ratePerSecond":2,"durationSeconds":30}'
+```
+
+**Observe:** the response is 202 with `running: true`, `startedAt`, and `stopsAt`. The
+overview's recent traces and the `/traces` list fill as spans are indexed. Each generated
+trace is labelled `demo.scenario=live` and `demo.phase=traffic`. The status endpoint
+returns `generated` and `failed`; `lastError` appears only after a failed checkout. Stop
+early with:
+
+```bash
+curl -s -X DELETE http://localhost:8090/api/demo/traffic
+```
+
+The delete is idempotent, and a second start while the run is active returns 409. Polling
+`GET /api/demo/traffic` creates no traces. Because checkouts run sequentially, a slow
+simulator setting can make `generated` lower than rate × duration.
+
+**Answer:** live traffic exercises the same checkout path repeatedly without a client loop;
+the generator is bounded, sequential, and stops at its duration or when the API shuts down.
+
+### 10. Compare a refund with a checkout
+
+**Setup:** run a refund from the command palette or with:
+
+```bash
+curl -s -X POST http://localhost:8090/api/demo/refund
+```
+
+Open the newest refund trace from `/traces` (the response includes `traceId`).
+
+**Observe:** the API-triggered refund has **10 spans across 4 services**: `traceflow-api`
+(root and outbound client), `gateway` (server, `refund.process`, outbound client),
+`order-service` (server, `order.refund`, outbound client), and `payment-service` (server,
+`payment.refund`). `payment.refund` carries a `refund.settled` event. There is no Auth or
+Inventory branch. Run a checkout and compare:
+
+```text
+http://localhost:5173/compare?left=<refundTraceId>&right=<checkoutTraceId>
+```
+
+The checkout has about 16 spans / 6 services and a concurrent Payment/Inventory fan-out;
+the refund is strictly sequential. Different service sets are expected, not incomplete
+collection. Refunds use Payment's delay (minimum 25 ms) but ignore `payment.failure`; the
+overview's checkout latency and count metrics exclude refunds, while recent traces include
+them.
+
+**Answer:** the same tracing machinery covers a second flow with a different shape; refunds
+are demo traces, not part of the checkout metrics.
+
+### 11. Arrange the service map
+
+**Setup:** open `/services`.
+
+**Observe:** drag a node. A **Custom layout** flag appears and the position is saved in the
+browser. Reload the page; the arrangement persists. Select a node and use the arrow keys to
+nudge it 20 px; hold Shift for 60 px. Selecting a node also emphasizes its connected edges
+and dims unrelated nodes. The minimap and zoom controls stay available at wide viewport
+sizes; **Reset layout** removes the saved arrangement and restores the default.
+
+**Answer:** the layout is presentation state stored per browser and per compact/desktop
+layout; probe status and sampled latency still come from the API, not from the arrangement.
+
+### 12. Drive the demo from the command palette
+
+**Setup:** press Cmd/Ctrl+K anywhere in the dashboard.
+
+**Observe:** type `refund` and press Enter; the palette reports the result and links to the
+trace. Open the palette again and type `traffic` to start or stop live traffic, or
+`compare` to navigate. Recent traces are listed by root operation and time. Escape closes
+the palette and returns focus to where it was.
+
+**Answer:** the palette is a keyboard-first wrapper over the existing API calls; it does
+not add a separate control plane or bypass the simulator state.
+
 ## Reset
 
 Run `baseline` in the Scenario lab, or reset through the API:
@@ -192,6 +282,11 @@ curl -s -X PUT http://localhost:8090/api/demo/config \
   -H 'Content-Type: application/json' \
   -d '{"auth":{"delayMs":100,"failure":false},"payment":{"delayMs":0,"failure":false},"inventory":{"delayMs":0}}'
 ```
+
+Live traffic is independent of the simulator configuration. Stop it with
+`DELETE /api/demo/traffic` before a reset if you want a clean cutoff; restarting the API
+also stops it. Refunds still work while `payment.failure` is on, because refunds ignore
+that flag.
 
 To wipe trace history as well, use `docker compose down -v` and start the stack again. See
 [the README](../README.md#persistence-and-reset) and
