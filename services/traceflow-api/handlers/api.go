@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"traceflow/traceflow-api/jaeger"
 	"traceflow/traceflow-api/models"
+	"traceflow/traceflow-api/probe"
 )
 
 const (
@@ -26,22 +27,102 @@ const (
 	maxRequestBody     = 1 << 20
 )
 
-type API struct {
-	jaeger       *jaeger.Client
-	gatewayURL   string
-	paymentURL   string
-	inventoryURL string
-	httpClient   *http.Client
+// ServiceURLs holds the base URLs of the services the API talks to.
+type ServiceURLs struct {
+	Gateway   string
+	Auth      string
+	Order     string
+	Payment   string
+	Inventory string
 }
 
-func New(client *jaeger.Client, gatewayURL, paymentURL, inventoryURL string, httpClient *http.Client) *API {
-	return &API{
-		jaeger:       client,
-		gatewayURL:   strings.TrimRight(gatewayURL, "/"),
-		paymentURL:   strings.TrimRight(paymentURL, "/"),
-		inventoryURL: strings.TrimRight(inventoryURL, "/"),
-		httpClient:   httpClient,
+// traceSource is the subset of the Jaeger client used by the handlers.
+type traceSource interface {
+	Services(ctx context.Context) ([]string, error)
+	FindTraces(ctx context.Context, service, filter string, limit int) ([]models.TraceDetail, error)
+	Trace(ctx context.Context, traceID string) (models.TraceDetail, error)
+}
+
+// statusReporter is implemented by probe.Prober. Tests inject fakes.
+type statusReporter interface {
+	Probe(ctx context.Context) map[string]string
+}
+
+// serviceTarget is one service known to the demo. Address is empty for the
+// API itself, which is always considered reachable while it serves requests.
+type serviceTarget struct {
+	name    string
+	address string
+	self    bool
+}
+
+type API struct {
+	jaeger     traceSource
+	urls       ServiceURLs
+	httpClient *http.Client
+
+	targets  []serviceTarget
+	statuses statusReporter
+}
+
+func New(client *jaeger.Client, urls ServiceURLs, httpClient *http.Client) (*API, error) {
+	targets, normalized, err := serviceTargets(urls)
+	if err != nil {
+		return nil, err
 	}
+	return &API{
+		jaeger:     client,
+		urls:       normalized,
+		httpClient: httpClient,
+		targets:    targets,
+		statuses:   probe.New(probeTargets(targets), probe.DefaultTimeout, probe.DefaultCacheTTL),
+	}, nil
+}
+
+func serviceTargets(urls ServiceURLs) ([]serviceTarget, ServiceURLs, error) {
+	normalized := ServiceURLs{
+		Gateway:   strings.TrimRight(urls.Gateway, "/"),
+		Auth:      strings.TrimRight(urls.Auth, "/"),
+		Order:     strings.TrimRight(urls.Order, "/"),
+		Payment:   strings.TrimRight(urls.Payment, "/"),
+		Inventory: strings.TrimRight(urls.Inventory, "/"),
+	}
+	definitions := []struct {
+		name string
+		url  string
+		self bool
+	}{
+		{name: "traceflow-api", self: true},
+		{name: "gateway", url: normalized.Gateway},
+		{name: "auth-service", url: normalized.Auth},
+		{name: "order-service", url: normalized.Order},
+		{name: "payment-service", url: normalized.Payment},
+		{name: "inventory-service", url: normalized.Inventory},
+	}
+	targets := make([]serviceTarget, 0, len(definitions))
+	for _, definition := range definitions {
+		target := serviceTarget{name: definition.name, self: definition.self}
+		if !definition.self {
+			address, err := probe.AddressFromURL(definition.url)
+			if err != nil {
+				return nil, ServiceURLs{}, err
+			}
+			target.address = address
+		}
+		targets = append(targets, target)
+	}
+	return targets, normalized, nil
+}
+
+func probeTargets(targets []serviceTarget) []probe.Target {
+	result := make([]probe.Target, 0, len(targets))
+	for _, target := range targets {
+		if target.self {
+			continue
+		}
+		result = append(result, probe.Target{Name: target.name, Address: target.address})
+	}
+	return result
 }
 
 func (a *API) Handler(allowedOrigins []string) http.Handler {
@@ -83,19 +164,61 @@ func (a *API) services(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamError(w, err)
 		return
 	}
-	nodes := make([]models.ServiceNode, 0, len(names))
-	sort.Strings(names)
+	statuses := a.serviceStatuses(r.Context())
+	nodes := a.canonicalNodes(statuses)
+	known := make(map[string]struct{}, len(nodes))
+	for _, node := range nodes {
+		known[node.ID] = struct{}{}
+	}
 	for _, name := range names {
-		if strings.EqualFold(name, "jaeger") {
+		if name == "" || strings.EqualFold(name, "jaeger") {
+			continue
+		}
+		if _, exists := known[name]; exists {
 			continue
 		}
 		nodes = append(nodes, models.ServiceNode{
 			ID:     name,
 			Name:   name,
-			Status: "unknown",
+			Status: statusFor(statuses, name),
 		})
 	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 	writeJSON(w, http.StatusOK, nodes)
+}
+
+func (a *API) serviceStatuses(ctx context.Context) map[string]string {
+	statuses := make(map[string]string, len(a.targets))
+	if a.statuses != nil {
+		for name, status := range a.statuses.Probe(ctx) {
+			statuses[name] = status
+		}
+	}
+	for _, target := range a.targets {
+		if target.self {
+			statuses[target.name] = probe.StatusHealthy
+		}
+	}
+	return statuses
+}
+
+func (a *API) canonicalNodes(statuses map[string]string) []models.ServiceNode {
+	nodes := make([]models.ServiceNode, 0, len(a.targets))
+	for _, target := range a.targets {
+		nodes = append(nodes, models.ServiceNode{
+			ID:     target.name,
+			Name:   target.name,
+			Status: statusFor(statuses, target.name),
+		})
+	}
+	return nodes
+}
+
+func statusFor(statuses map[string]string, name string) string {
+	if status := statuses[name]; status != "" {
+		return status
+	}
+	return "unknown"
 }
 
 func (a *API) traces(w http.ResponseWriter, r *http.Request) {
@@ -212,8 +335,12 @@ func (a *API) dependencies(w http.ResponseWriter, r *http.Request) {
 			checkoutTraces = append(checkoutTraces, trace)
 		}
 	}
+
+	statuses := a.serviceStatuses(r.Context())
+	nodes := a.canonicalNodes(statuses)
 	if len(checkoutTraces) > 0 {
-		nodes, edges := jaeger.DependenciesFromTraces(checkoutTraces)
+		observedNodes, edges := jaeger.DependenciesFromTraces(checkoutTraces)
+		nodes = mergeObservedNodes(nodes, observedNodes, statuses)
 		writeJSON(w, http.StatusOK, models.Dependencies{
 			DataSource: "telemetry",
 			Nodes:      nodes,
@@ -222,23 +349,44 @@ func (a *API) dependencies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	names := []string{"gateway", "auth-service", "order-service", "payment-service", "inventory-service"}
-	nodes := make([]models.ServiceNode, 0, len(names))
-	for _, name := range names {
-		nodes = append(nodes, models.ServiceNode{ID: name, Name: name, Status: "unknown"})
-	}
-	edges := []models.DependencyEdge{
-		{ID: "gateway-auth-service", Source: "gateway", Target: "auth-service"},
-		{ID: "auth-order-service", Source: "auth-service", Target: "order-service"},
-		{ID: "order-payment-service", Source: "order-service", Target: "payment-service"},
-		{ID: "order-inventory-service", Source: "order-service", Target: "inventory-service"},
-	}
 	writeJSON(w, http.StatusOK, models.Dependencies{
 		DataSource: "static",
 		Message:    "Awaiting checkout trace data",
 		Nodes:      nodes,
-		Edges:      edges,
+		Edges:      staticDependencyEdges(),
 	})
+}
+
+// mergeObservedNodes keeps the canonical service set stable and layers the
+// metrics observed in telemetry onto it. Services that appear in traces but
+// not in the canonical set are appended with their probe status.
+func mergeObservedNodes(canonical, observed []models.ServiceNode, statuses map[string]string) []models.ServiceNode {
+	index := make(map[string]int, len(canonical))
+	for i, node := range canonical {
+		index[node.ID] = i
+	}
+	for _, node := range observed {
+		if i, exists := index[node.ID]; exists {
+			canonical[i].AverageLatencyMs = node.AverageLatencyMs
+			canonical[i].RequestCount = node.RequestCount
+			continue
+		}
+		node.Status = statusFor(statuses, node.ID)
+		canonical = append(canonical, node)
+		index[node.ID] = len(canonical) - 1
+	}
+	sort.Slice(canonical, func(i, j int) bool { return canonical[i].ID < canonical[j].ID })
+	return canonical
+}
+
+func staticDependencyEdges() []models.DependencyEdge {
+	return []models.DependencyEdge{
+		{ID: "traceflow-api-gateway", Source: "traceflow-api", Target: "gateway"},
+		{ID: "gateway-auth-service", Source: "gateway", Target: "auth-service"},
+		{ID: "auth-service-order-service", Source: "auth-service", Target: "order-service"},
+		{ID: "order-service-payment-service", Source: "order-service", Target: "payment-service"},
+		{ID: "order-service-inventory-service", Source: "order-service", Target: "inventory-service"},
+	}
 }
 
 func isCheckoutTrace(summary models.TraceSummary) bool {
@@ -254,7 +402,7 @@ func isCheckoutTrace(summary models.TraceSummary) bool {
 }
 
 func (a *API) checkout(w http.ResponseWriter, r *http.Request) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, a.gatewayURL+"/checkout", nil)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, a.urls.Gateway+"/checkout", nil)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not create Gateway request"})
 		return
@@ -294,11 +442,11 @@ func (a *API) checkout(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) getDemoConfig(w http.ResponseWriter, r *http.Request) {
 	var config models.DemoConfig
-	if err := a.getServiceJSON(r.Context(), a.paymentURL+"/config", &config.Payment); err != nil {
+	if err := a.getServiceJSON(r.Context(), a.urls.Payment+"/config", &config.Payment); err != nil {
 		writeServiceError(w, "Payment", err)
 		return
 	}
-	if err := a.getServiceJSON(r.Context(), a.inventoryURL+"/config", &config.Inventory); err != nil {
+	if err := a.getServiceJSON(r.Context(), a.urls.Inventory+"/config", &config.Inventory); err != nil {
 		writeServiceError(w, "Inventory", err)
 		return
 	}
@@ -345,13 +493,13 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	paymentBody := map[string]any{"delayMs": *input.Payment.DelayMs, "failure": *input.Payment.Failure}
-	if err := a.postServiceJSON(r.Context(), a.paymentURL+"/config", paymentBody); err != nil {
+	if err := a.postServiceJSON(r.Context(), a.urls.Payment+"/config", paymentBody); err != nil {
 		writeServiceError(w, "Payment", err)
 		return
 	}
 	inventoryBody := map[string]any{"delayMs": *input.Inventory.DelayMs}
-	if err := a.postServiceJSON(r.Context(), a.inventoryURL+"/config", inventoryBody); err != nil {
-		rollbackErr := a.postServiceJSON(r.Context(), a.paymentURL+"/config", map[string]any{
+	if err := a.postServiceJSON(r.Context(), a.urls.Inventory+"/config", inventoryBody); err != nil {
+		rollbackErr := a.postServiceJSON(r.Context(), a.urls.Payment+"/config", map[string]any{
 			"delayMs": previous.Payment.DelayMs,
 			"failure": previous.Payment.Failure,
 		})
@@ -372,10 +520,10 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) readDemoConfig(ctx context.Context) (models.DemoConfig, error) {
 	var config models.DemoConfig
-	if err := a.getServiceJSON(ctx, a.paymentURL+"/config", &config.Payment); err != nil {
+	if err := a.getServiceJSON(ctx, a.urls.Payment+"/config", &config.Payment); err != nil {
 		return config, fmt.Errorf("read current Payment configuration: %w", err)
 	}
-	if err := a.getServiceJSON(ctx, a.inventoryURL+"/config", &config.Inventory); err != nil {
+	if err := a.getServiceJSON(ctx, a.urls.Inventory+"/config", &config.Inventory); err != nil {
 		return config, fmt.Errorf("read current Inventory configuration: %w", err)
 	}
 	return config, nil

@@ -148,7 +148,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
           <div className="panel-header">
             <div>
               <h2>Service health</h2>
-              <p>Latest status reported by the topology API.</p>
+              <p>Status from TCP reachability; checkout metrics appear once traffic is sampled.</p>
             </div>
             <Link to="/services" className="text-link">
               Open map <ArrowUpRight size={13} />
@@ -177,7 +177,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
                           <small>
                             {service.requestCount != null
                               ? pluralize(service.requestCount, "request")
-                              : "Awaiting traffic"}
+                              : "No sampled traffic"}
                           </small>
                         </div>
                         <i className={`status-pill ${tone}`}>

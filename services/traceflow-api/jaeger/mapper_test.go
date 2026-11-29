@@ -151,4 +151,71 @@ func TestDependenciesFromTracesUsesCrossServiceParentChildSpans(t *testing.T) {
 	if edges[1].AverageLatencyMs == nil || *edges[1].AverageLatencyMs != 32.5 {
 		t.Errorf("gateway -> auth avg latency = %v, want 32.5 ms", edges[1].AverageLatencyMs)
 	}
+
+	nodesByID := make(map[string]models.ServiceNode, len(nodes))
+	for _, node := range nodes {
+		nodesByID[node.ID] = node
+	}
+	for _, test := range []struct {
+		id      string
+		count   int
+		average float64
+	}{
+		{id: "gateway", count: 2, average: 110}, // (100 + 120) / 2, earliest span per trace
+		{id: "auth-service", count: 2, average: 32.5},
+		{id: "order-service", count: 1, average: 25},
+	} {
+		node, exists := nodesByID[test.id]
+		if !exists {
+			t.Fatalf("node %q missing", test.id)
+		}
+		count, average := -1, -1.0
+		if node.RequestCount != nil {
+			count = *node.RequestCount
+		}
+		if node.AverageLatencyMs != nil {
+			average = *node.AverageLatencyMs
+		}
+		if count != test.count {
+			t.Errorf("%s request count = %d, want %d", test.id, count, test.count)
+		}
+		if average != test.average {
+			t.Errorf("%s average latency = %v, want %v", test.id, average, test.average)
+		}
+	}
+	if _, exists := nodesByID["jaeger"]; exists {
+		t.Errorf("jaeger must not be returned as a service node")
+	}
+}
+
+func TestDependenciesFromTracesUsesEarliestSpanPerService(t *testing.T) {
+	traces := []models.TraceDetail{
+		{Spans: []models.Span{
+			{SpanID: "root", ServiceName: "gateway", OperationName: "POST /checkout", DurationMs: 100},
+			{SpanID: "client", ParentSpanID: "root", ServiceName: "gateway", OperationName: "HTTP POST", DurationMs: 90},
+		}},
+	}
+
+	nodes, edges := DependenciesFromTraces(traces)
+	if len(nodes) != 1 {
+		t.Fatalf("got %d nodes, want 1", len(nodes))
+	}
+	if len(edges) != 0 {
+		t.Fatalf("got %d edges, want 0 (same-service parent/child)", len(edges))
+	}
+
+	node := nodes[0]
+	average, count := -1.0, -1
+	if node.AverageLatencyMs != nil {
+		average = *node.AverageLatencyMs
+	}
+	if node.RequestCount != nil {
+		count = *node.RequestCount
+	}
+	if average != 100 {
+		t.Errorf("average latency = %v, want the earliest 100 ms span, not the client span", average)
+	}
+	if count != 1 {
+		t.Errorf("request count = %d, want 1 trace", count)
+	}
 }

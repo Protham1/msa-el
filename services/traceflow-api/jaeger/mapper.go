@@ -163,17 +163,37 @@ func DependenciesFromTraces(traces []models.TraceDetail) ([]models.ServiceNode, 
 		callCount int
 		duration  float64
 	}
+	type nodeStats struct {
+		traces      int
+		durationSum float64 // sum of each trace's earliest span for this service
+	}
 
 	serviceSet := make(map[string]struct{})
+	nodeMetrics := make(map[string]*nodeStats)
 	stats := make(map[string]*edgeStats)
 	for _, trace := range traces {
 		spansByID := make(map[string]models.Span, len(trace.Spans))
+		seenService := make(map[string]struct{}, len(trace.Spans))
 		for _, span := range trace.Spans {
 			if span.ServiceName == "" || strings.EqualFold(span.ServiceName, "jaeger") {
 				continue
 			}
 			spansByID[span.SpanID] = span
 			serviceSet[span.ServiceName] = struct{}{}
+			// Spans are sorted by start time (see makeTrace), so the first span
+			// for a service in a trace is its inbound request span. Averaging
+			// that span avoids mixing in faster outbound client spans.
+			if _, recorded := seenService[span.ServiceName]; recorded {
+				continue
+			}
+			seenService[span.ServiceName] = struct{}{}
+			metrics := nodeMetrics[span.ServiceName]
+			if metrics == nil {
+				metrics = &nodeStats{}
+				nodeMetrics[span.ServiceName] = metrics
+			}
+			metrics.traces++
+			metrics.durationSum += span.DurationMs
 		}
 		for _, span := range trace.Spans {
 			if span.ServiceName == "" || strings.EqualFold(span.ServiceName, "jaeger") {
@@ -200,7 +220,14 @@ func DependenciesFromTraces(traces []models.TraceDetail) ([]models.ServiceNode, 
 
 	nodes := make([]models.ServiceNode, 0, len(serviceNames))
 	for _, name := range serviceNames {
-		nodes = append(nodes, models.ServiceNode{ID: name, Name: name, Status: "unknown"})
+		node := models.ServiceNode{ID: name, Name: name, Status: "unknown"}
+		if metrics := nodeMetrics[name]; metrics != nil && metrics.traces > 0 {
+			average := metrics.durationSum / float64(metrics.traces)
+			count := metrics.traces
+			node.AverageLatencyMs = &average
+			node.RequestCount = &count
+		}
+		nodes = append(nodes, node)
 	}
 
 	edges := make([]models.DependencyEdge, 0, len(stats))

@@ -204,10 +204,10 @@ export default function ServiceMapPage({ refreshKey, onDataStatus }: Props) {
           </div>
           <dl>
             <div><dt>Service ID</dt><dd className="mono">{selected.name}</dd></div>
-            <div><dt>Average latency</dt><dd>{selected.averageLatencyMs != null ? formatLatency(selected.averageLatencyMs) : "Unavailable"}</dd></div>
-            <div><dt>Recent requests</dt><dd>{selected.requestCount != null ? pluralize(selected.requestCount, "request") : "Unavailable"}</dd></div>
+            <div><dt>Avg inbound latency</dt><dd>{selected.averageLatencyMs != null ? formatLatency(selected.averageLatencyMs) : "Unavailable"}</dd></div>
+            <div><dt>Checkout traces</dt><dd>{selected.requestCount != null ? pluralize(selected.requestCount, "checkout trace") : "Unavailable"}</dd></div>
           </dl>
-          <p>Service-level latency and request counts are not reported by the topology API yet. Edge timings come from recent spans.</p>
+          <p>Status is a TCP reachability probe. Latency is the average inbound span across sampled checkout traces.</p>
         </aside>
       )}
     </div>
