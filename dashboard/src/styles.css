@@ -1646,8 +1646,8 @@ a.secondary-button { text-decoration: none; }
     backdrop-filter: blur(16px);
   }
   .brand, .nav-label, .sidebar-footer { display: none; }
-  .nav { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-  .nav a { height: 50px; flex-direction: column; justify-content: center; gap: 3px; padding: 0; font-size: 10px; }
+  .nav { width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .nav a { height: 50px; flex-direction: column; justify-content: center; gap: 3px; padding: 0; font-size: 9.5px; }
   .nav a span { display: block; font-size: 10px; }
   .nav a.active { box-shadow: inset 0 0 0 1px rgba(92, 200, 232, 0.16); }
   .topbar { height: 68px; padding: 0 16px; gap: 12px; }
