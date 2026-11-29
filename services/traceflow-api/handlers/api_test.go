@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -33,13 +34,43 @@ func (f *fakeTraceSource) Trace(context.Context, string) (models.TraceDetail, er
 	return models.TraceDetail{}, f.err
 }
 
+// countingTraceSource records upstream calls so tests can prove the snapshot
+// cache refreshes once rather than once per handler.
+type countingTraceSource struct {
+	*fakeTraceSource
+
+	mu            sync.Mutex
+	servicesCalls int
+	findCalls     int
+	lastService   string
+	lastFilter    string
+	lastLimit     int
+}
+
+func (c *countingTraceSource) Services(ctx context.Context) ([]string, error) {
+	c.mu.Lock()
+	c.servicesCalls++
+	c.mu.Unlock()
+	return c.fakeTraceSource.Services(ctx)
+}
+
+func (c *countingTraceSource) FindTraces(ctx context.Context, service, filter string, limit int) ([]models.TraceDetail, error) {
+	c.mu.Lock()
+	c.findCalls++
+	c.lastService = service
+	c.lastFilter = filter
+	c.lastLimit = limit
+	c.mu.Unlock()
+	return c.fakeTraceSource.FindTraces(ctx, service, filter, limit)
+}
+
 type fakeStatuses map[string]string
 
 func (f fakeStatuses) Probe(context.Context) map[string]string {
 	return f
 }
 
-func newTestAPI(t *testing.T, traces *fakeTraceSource, statuses fakeStatuses) *API {
+func newTestAPI(t *testing.T, traces traceSource, statuses fakeStatuses) *API {
 	t.Helper()
 	targets, urls, err := serviceTargets(ServiceURLs{
 		Gateway:   "http://gateway:8080",
@@ -56,6 +87,63 @@ func newTestAPI(t *testing.T, traces *fakeTraceSource, statuses fakeStatuses) *A
 		urls:     urls,
 		targets:  targets,
 		statuses: statuses,
+	}
+}
+
+func TestSnapshotCacheBacksOverviewServicesAndDependencies(t *testing.T) {
+	source := &countingTraceSource{fakeTraceSource: &fakeTraceSource{
+		services: []string{"gateway", "payment-service"},
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "gateway", "POST /checkout", 120, false),
+		},
+	}}
+	api := newTestAPI(t, source, fakeStatuses{"gateway": probe.StatusHealthy})
+	api.snapshotTTL = time.Minute
+
+	for pass := 0; pass < 2; pass++ {
+		for _, handler := range []http.HandlerFunc{api.overview, api.services, api.dependencies} {
+			recorder := httptest.NewRecorder()
+			handler(recorder, httptest.NewRequest(http.MethodGet, "/api", nil))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("pass %d status = %d, want %d (body %q)", pass, recorder.Code, http.StatusOK, recorder.Body.String())
+			}
+		}
+	}
+
+	if source.servicesCalls != 1 || source.findCalls != 1 {
+		t.Errorf("upstream calls = %d services / %d traces, want one shared refresh", source.servicesCalls, source.findCalls)
+	}
+}
+
+func TestSnapshotDoesNotCacheErrors(t *testing.T) {
+	source := &fakeTraceSource{
+		services: []string{"gateway"},
+		err:      errors.New("jaeger down"),
+	}
+	api := newTestAPI(t, source, fakeStatuses{})
+	api.snapshotTTL = time.Minute
+
+	recorder := httptest.NewRecorder()
+	api.overview(recorder, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadGateway)
+	}
+
+	source.err = nil
+	source.traces = []models.TraceDetail{
+		fakeTrace("1111111111111111", "gateway", "POST /checkout", 120, false),
+	}
+	recorder = httptest.NewRecorder()
+	api.overview(recorder, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d after a failed refresh retries (body %q)", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var overview models.Overview
+	if err := json.Unmarshal(recorder.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if overview.SampleCount != 1 {
+		t.Errorf("sampleCount = %d, want 1 after a successful retry", overview.SampleCount)
 	}
 }
 
@@ -95,6 +183,20 @@ func nodeByID(nodes []models.ServiceNode, id string) (models.ServiceNode, bool) 
 		}
 	}
 	return models.ServiceNode{}, false
+}
+
+func assertObservedNode(t *testing.T, nodes []models.ServiceNode, id string, latency float64, count int) {
+	t.Helper()
+	node, exists := nodeByID(nodes, id)
+	if !exists {
+		t.Fatalf("node %q missing", id)
+	}
+	if node.AverageLatencyMs == nil || *node.AverageLatencyMs != latency {
+		t.Errorf("node %q average latency = %v, want %v", id, node.AverageLatencyMs, latency)
+	}
+	if node.RequestCount == nil || *node.RequestCount != count {
+		t.Errorf("node %q request count = %v, want %d", id, node.RequestCount, count)
+	}
 }
 
 func TestServicesReturnsCanonicalNodesWithProbeStatuses(t *testing.T) {
@@ -149,6 +251,55 @@ func TestServicesReturnsBadGatewayWhenJaegerFails(t *testing.T) {
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadGateway)
 	}
+}
+
+func TestServicesIncludesObservedCheckoutMetrics(t *testing.T) {
+	checkout := models.TraceDetail{
+		TraceID:    "0123456789abcdef0123456789abcdef",
+		DurationMs: 120,
+		StartTime:  "2026-11-29T12:00:00Z",
+		Spans: []models.Span{
+			{SpanID: "1", ServiceName: "gateway", OperationName: "POST /checkout", StartTimeUnixNano: "1000000000", DurationMs: 120, Status: models.SpanStatusOK},
+			{SpanID: "2", ParentSpanID: "1", ServiceName: "auth-service", OperationName: "POST /validate", StartTimeUnixNano: "1000000001", DurationMs: 100, Status: models.SpanStatusOK},
+			{SpanID: "3", ParentSpanID: "1", ServiceName: "order-service", OperationName: "POST /orders", StartTimeUnixNano: "1000000002", DurationMs: 5, Status: models.SpanStatusOK},
+		},
+	}
+	api := newTestAPI(t, &fakeTraceSource{
+		services: []string{"gateway", "auth-service", "order-service", "extra-service"},
+		traces:   []models.TraceDetail{checkout},
+	}, fakeStatuses{"gateway": probe.StatusHealthy})
+
+	serviceRecorder := httptest.NewRecorder()
+	api.services(serviceRecorder, httptest.NewRequest(http.MethodGet, "/api/services", nil))
+	if serviceRecorder.Code != http.StatusOK {
+		t.Fatalf("services status = %d, want %d", serviceRecorder.Code, http.StatusOK)
+	}
+	nodes := decodeNodes(t, serviceRecorder)
+	if len(nodes) != 7 {
+		t.Fatalf("len(nodes) = %d, want 7 (six canonical + extra Jaeger service)", len(nodes))
+	}
+	assertObservedNode(t, nodes, "gateway", 120, 1)
+	assertObservedNode(t, nodes, "auth-service", 100, 1)
+	assertObservedNode(t, nodes, "order-service", 5, 1)
+	if payment, _ := nodeByID(nodes, "payment-service"); payment.AverageLatencyMs != nil || payment.RequestCount != nil {
+		t.Errorf("payment-service metrics = %v/%v, want nil when absent from the sample", payment.AverageLatencyMs, payment.RequestCount)
+	}
+	if extra, exists := nodeByID(nodes, "extra-service"); !exists || extra.Status != "unknown" {
+		t.Errorf("extra-service = %+v/%t, want the extra Jaeger name with unknown status", extra, exists)
+	}
+
+	dependencyRecorder := httptest.NewRecorder()
+	api.dependencies(dependencyRecorder, httptest.NewRequest(http.MethodGet, "/api/dependencies", nil))
+	if dependencyRecorder.Code != http.StatusOK {
+		t.Fatalf("dependencies status = %d, want %d", dependencyRecorder.Code, http.StatusOK)
+	}
+	var dependencies models.Dependencies
+	if err := json.Unmarshal(dependencyRecorder.Body.Bytes(), &dependencies); err != nil {
+		t.Fatalf("decode dependencies: %v", err)
+	}
+	assertObservedNode(t, dependencies.Nodes, "gateway", 120, 1)
+	assertObservedNode(t, dependencies.Nodes, "auth-service", 100, 1)
+	assertObservedNode(t, dependencies.Nodes, "order-service", 5, 1)
 }
 
 func TestDependenciesStaticFallbackKeepsCanonicalNodesAndStatuses(t *testing.T) {
@@ -362,6 +513,43 @@ func TestOverviewComputesMetricsFromCheckoutTracesOnly(t *testing.T) {
 	}
 }
 
+func TestOverviewComputesNearestRankPercentiles(t *testing.T) {
+	api := newTestAPI(t, &fakeTraceSource{
+		services: []string{"gateway"},
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "gateway", "POST /checkout", 100, false),
+			fakeTrace("2222222222222222", "gateway", "POST /checkout", 200, false),
+			fakeTrace("3333333333333333", "gateway", "POST /checkout", 300, false),
+			fakeTrace("4444444444444444", "gateway", "POST /checkout", 400, false),
+			fakeTrace("5555555555555555", "gateway", "GET /health", 900, false),
+		},
+	}, fakeStatuses{})
+
+	recorder := httptest.NewRecorder()
+	api.overview(recorder, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	var overview models.Overview
+	if err := json.Unmarshal(recorder.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+
+	if overview.SampleCount != 4 {
+		t.Fatalf("sampleCount = %d, want 4 checkout traces", overview.SampleCount)
+	}
+	if overview.AverageDurationMs == nil || *overview.AverageDurationMs != 250 {
+		t.Errorf("averageDurationMs = %v, want 250", overview.AverageDurationMs)
+	}
+	// nearest rank: p50 -> ceil(0.50*4)-1 = 1, p95 -> ceil(0.95*4)-1 = 3.
+	if overview.P50DurationMs == nil || *overview.P50DurationMs != 200 {
+		t.Errorf("p50DurationMs = %v, want 200", overview.P50DurationMs)
+	}
+	if overview.P95DurationMs == nil || *overview.P95DurationMs != 400 {
+		t.Errorf("p95DurationMs = %v, want 400", overview.P95DurationMs)
+	}
+}
+
 func TestTracesReturnsOnlyCheckoutTraces(t *testing.T) {
 	api := newTestAPI(t, &fakeTraceSource{
 		traces: []models.TraceDetail{
@@ -390,6 +578,89 @@ func TestTracesReturnsOnlyCheckoutTraces(t *testing.T) {
 		if !isCheckoutTrace(summary) {
 			t.Errorf("non-checkout trace returned: %+v", summary)
 		}
+	}
+}
+
+func TestTracesWithTagsUsesDirectJaegerQuery(t *testing.T) {
+	source := &countingTraceSource{fakeTraceSource: &fakeTraceSource{
+		traces: []models.TraceDetail{
+			fakeTrace("1111111111111111", "gateway", "POST /checkout", 120, false),
+			fakeTrace("2222222222222222", "gateway", "GET /health", 10, false),
+		},
+	}}
+	api := newTestAPI(t, source, fakeStatuses{})
+	filter := `{"query.service_name":"gateway"}`
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/traces?limit=5&tags="+url.QueryEscape(filter), nil)
+	api.traces(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	var summaries []models.TraceSummary
+	if err := json.Unmarshal(recorder.Body.Bytes(), &summaries); err != nil {
+		t.Fatalf("decode traces: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].TraceID != "1111111111111111" {
+		t.Fatalf("summaries = %+v, want only the checkout trace", summaries)
+	}
+	if source.servicesCalls != 0 {
+		t.Errorf("servicesCalls = %d, want 0: tags searches must not refresh the snapshot", source.servicesCalls)
+	}
+	if source.findCalls != 1 || source.lastFilter != filter || source.lastLimit != 5 || source.lastService != "" {
+		t.Errorf("upstream query = calls %d, service %q, filter %q, limit %d; want the direct tags query",
+			source.findCalls, source.lastService, source.lastFilter, source.lastLimit)
+	}
+}
+
+func TestTracesFiltersSnapshotByServiceAndLimit(t *testing.T) {
+	paymentCheckout := models.TraceDetail{
+		TraceID:    "aaaaaaaaaaaaaaaa",
+		DurationMs: 120,
+		StartTime:  "2026-11-29T12:00:00Z",
+		Spans: []models.Span{
+			{SpanID: "1", ServiceName: "gateway", OperationName: "POST /checkout", StartTimeUnixNano: "1000000000", DurationMs: 120, Status: models.SpanStatusOK},
+			{SpanID: "2", ParentSpanID: "1", ServiceName: "payment-service", OperationName: "POST /charge", StartTimeUnixNano: "1000000001", DurationMs: 50, Status: models.SpanStatusOK},
+		},
+	}
+	api := newTestAPI(t, &fakeTraceSource{
+		services: []string{"gateway", "payment-service"},
+		traces: []models.TraceDetail{
+			paymentCheckout,
+			fakeTrace("bbbbbbbbbbbbbbbb", "gateway", "POST /checkout", 80, false),
+			fakeTrace("cccccccccccccccc", "gateway", "GET /health", 10, false),
+		},
+	}, fakeStatuses{})
+
+	recorder := httptest.NewRecorder()
+	api.traces(recorder, httptest.NewRequest(http.MethodGet, "/api/traces?service=payment-service", nil))
+	var filtered []models.TraceSummary
+	if err := json.Unmarshal(recorder.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("decode filtered traces: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].TraceID != paymentCheckout.TraceID {
+		t.Fatalf("filtered traces = %+v, want only the payment checkout", filtered)
+	}
+
+	recorder = httptest.NewRecorder()
+	api.traces(recorder, httptest.NewRequest(http.MethodGet, "/api/traces?limit=1", nil))
+	var limited []models.TraceSummary
+	if err := json.Unmarshal(recorder.Body.Bytes(), &limited); err != nil {
+		t.Fatalf("decode limited traces: %v", err)
+	}
+	if len(limited) != 1 {
+		t.Errorf("len(limited) = %d, want the snapshot truncated to limit=1", len(limited))
+	}
+
+	recorder = httptest.NewRecorder()
+	api.traces(recorder, httptest.NewRequest(http.MethodGet, "/api/traces?service=inventory-service", nil))
+	var unmatched []models.TraceSummary
+	if err := json.Unmarshal(recorder.Body.Bytes(), &unmatched); err != nil {
+		t.Fatalf("decode unmatched traces: %v", err)
+	}
+	if len(unmatched) != 0 {
+		t.Errorf("unmatched traces = %+v, want an empty result", unmatched)
 	}
 }
 

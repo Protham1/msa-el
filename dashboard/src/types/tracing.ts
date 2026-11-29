@@ -49,10 +49,14 @@ export interface DependencyEdge {
 export interface Overview {
   totalTraces?: number | null;
   averageDurationMs?: number | null;
+  p50DurationMs?: number | null;
+  p95DurationMs?: number | null;
   errorCount?: number | null;
   errorRate?: number | null;
   serviceCount?: number | null;
   recentTraces: TraceSummary[];
+  sampleCount: number;
+  metricsPartial: boolean;
 }
 
 export interface DemoConfig {

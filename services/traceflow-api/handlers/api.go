@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 	"traceflow/traceflow-api/jaeger"
@@ -24,6 +27,7 @@ import (
 const (
 	defaultTraceLimit  = 20
 	overviewTraceLimit = 1000
+	defaultSnapshotTTL = 2 * time.Second
 	maxRequestBody     = 1 << 20
 )
 
@@ -56,6 +60,17 @@ type serviceTarget struct {
 	self    bool
 }
 
+// demoSnapshot is the shared read-only view of the latest checkout traffic.
+// overview, services, dependencies, and unfiltered trace searches all read the
+// same snapshot so their counts and latencies agree.
+type demoSnapshot struct {
+	serviceNames []string
+	traces       []models.TraceDetail
+	summaries    []models.TraceSummary
+	statuses     map[string]string
+	fetchedCount int
+}
+
 type API struct {
 	jaeger     traceSource
 	urls       ServiceURLs
@@ -63,6 +78,11 @@ type API struct {
 
 	targets  []serviceTarget
 	statuses statusReporter
+
+	snapshotMu  sync.Mutex
+	snapshotTTL time.Duration
+	snapshotAt  time.Time
+	snapshot    *demoSnapshot
 }
 
 func New(client *jaeger.Client, urls ServiceURLs, httpClient *http.Client) (*API, error) {
@@ -71,11 +91,12 @@ func New(client *jaeger.Client, urls ServiceURLs, httpClient *http.Client) (*API
 		return nil, err
 	}
 	return &API{
-		jaeger:     client,
-		urls:       normalized,
-		httpClient: httpClient,
-		targets:    targets,
-		statuses:   probe.New(probeTargets(targets), probe.DefaultTimeout, probe.DefaultCacheTTL),
+		jaeger:      client,
+		urls:        normalized,
+		httpClient:  httpClient,
+		targets:     targets,
+		statuses:    probe.New(probeTargets(targets), probe.DefaultTimeout, probe.DefaultCacheTTL),
+		snapshotTTL: defaultSnapshotTTL,
 	}, nil
 }
 
@@ -159,18 +180,19 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) services(w http.ResponseWriter, r *http.Request) {
-	names, err := a.jaeger.Services(r.Context())
+	snapshot, err := a.loadSnapshot(r.Context())
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
-	statuses := a.serviceStatuses(r.Context())
-	nodes := a.canonicalNodes(statuses)
+	nodes := a.canonicalNodes(snapshot.statuses)
+	observed, _ := jaeger.DependenciesFromTraces(snapshot.traces)
+	nodes = mergeObservedNodes(nodes, observed, snapshot.statuses)
 	known := make(map[string]struct{}, len(nodes))
 	for _, node := range nodes {
 		known[node.ID] = struct{}{}
 	}
-	for _, name := range names {
+	for _, name := range snapshot.serviceNames {
 		if name == "" || strings.EqualFold(name, "jaeger") {
 			continue
 		}
@@ -180,8 +202,9 @@ func (a *API) services(w http.ResponseWriter, r *http.Request) {
 		nodes = append(nodes, models.ServiceNode{
 			ID:     name,
 			Name:   name,
-			Status: statusFor(statuses, name),
+			Status: statusFor(snapshot.statuses, name),
 		})
+		known[name] = struct{}{}
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 	writeJSON(w, http.StatusOK, nodes)
@@ -221,6 +244,48 @@ func statusFor(statuses map[string]string, name string) string {
 	return "unknown"
 }
 
+// loadSnapshot returns the shared checkout snapshot, refreshing it at most
+// once per TTL. Refreshes are serialized so concurrent requests share one
+// upstream fan-out, and errors are never cached so the next request retries.
+// A zero TTL (used by tests that construct API directly) disables caching.
+func (a *API) loadSnapshot(ctx context.Context) (*demoSnapshot, error) {
+	a.snapshotMu.Lock()
+	defer a.snapshotMu.Unlock()
+
+	if a.snapshot != nil && a.snapshotTTL > 0 && time.Since(a.snapshotAt) < a.snapshotTTL {
+		return a.snapshot, nil
+	}
+
+	names, err := a.jaeger.Services(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found, err := a.jaeger.FindTraces(ctx, "", "", overviewTraceLimit)
+	if err != nil {
+		return nil, err
+	}
+
+	snapshot := &demoSnapshot{
+		serviceNames: applicationServiceNames(names),
+		traces:       make([]models.TraceDetail, 0, len(found)),
+		summaries:    make([]models.TraceSummary, 0, len(found)),
+		statuses:     a.serviceStatuses(ctx),
+		fetchedCount: len(found),
+	}
+	for _, item := range found {
+		summary := jaeger.Summarize(item)
+		if !isCheckoutTrace(summary) {
+			continue
+		}
+		snapshot.traces = append(snapshot.traces, item)
+		snapshot.summaries = append(snapshot.summaries, summary)
+	}
+
+	a.snapshot = snapshot
+	a.snapshotAt = time.Now()
+	return snapshot, nil
+}
+
 func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 	limit := defaultTraceLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -242,20 +307,61 @@ func (a *API) traces(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []models.TraceSummary{})
 		return
 	}
-	found, err := a.jaeger.FindTraces(r.Context(), service, filter, limit)
+
+	// Structured filters are expressions Jaeger evaluates upstream, so they
+	// keep the direct query path and the documented tags semantics.
+	if filter != "" {
+		found, err := a.jaeger.FindTraces(r.Context(), service, filter, limit)
+		if err != nil {
+			writeUpstreamError(w, err)
+			return
+		}
+		summaries := make([]models.TraceSummary, 0, len(found))
+		for _, item := range found {
+			summary := jaeger.Summarize(item)
+			if !isCheckoutTrace(summary) {
+				continue
+			}
+			summaries = append(summaries, summary)
+		}
+		writeJSON(w, http.StatusOK, summaries)
+		return
+	}
+
+	snapshot, err := a.loadSnapshot(r.Context())
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
-	summaries := make([]models.TraceSummary, 0, len(found))
-	for _, item := range found {
-		summary := jaeger.Summarize(item)
-		if !isCheckoutTrace(summary) {
+	summaries := make([]models.TraceSummary, 0, limit)
+	for _, summary := range snapshot.summaries {
+		if !summaryMatchesService(summary, service) {
 			continue
 		}
 		summaries = append(summaries, summary)
+		if len(summaries) == limit {
+			break
+		}
 	}
 	writeJSON(w, http.StatusOK, summaries)
+}
+
+// summaryMatchesService applies the trace search service filter to a snapshot
+// summary. The filter matches root or member services by equality or substring.
+func summaryMatchesService(summary models.TraceSummary, service string) bool {
+	if service == "" {
+		return true
+	}
+	filter := strings.ToLower(service)
+	if strings.Contains(strings.ToLower(summary.RootService), filter) {
+		return true
+	}
+	for _, name := range summary.ServiceNames {
+		if strings.Contains(strings.ToLower(name), filter) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *API) trace(w http.ResponseWriter, r *http.Request) {
@@ -277,39 +383,31 @@ func (a *API) trace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) overview(w http.ResponseWriter, r *http.Request) {
-	names, err := a.jaeger.Services(r.Context())
-	if err != nil {
-		writeUpstreamError(w, err)
-		return
-	}
-	names = applicationServiceNames(names)
-	found, err := a.jaeger.FindTraces(r.Context(), "", "", overviewTraceLimit)
+	snapshot, err := a.loadSnapshot(r.Context())
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
 
-	summaries := make([]models.TraceSummary, 0, len(found))
+	summaries := snapshot.summaries
+	durations := make([]float64, 0, len(summaries))
 	var durationTotal float64
 	errorCount := 0
-	for _, item := range found {
-		summary := jaeger.Summarize(item)
-		if !isCheckoutTrace(summary) {
-			continue
-		}
-		summaries = append(summaries, summary)
+	for _, summary := range summaries {
+		durations = append(durations, summary.DurationMs)
 		durationTotal += summary.DurationMs
 		if summary.HasError {
 			errorCount++
 		}
 	}
+	sort.Float64s(durations)
 	sampleCount := len(summaries)
 	// The upstream query is capped, so a full page may hide additional
 	// checkout traces even when few of the returned traces were checkout.
-	partial := len(found) == overviewTraceLimit
+	partial := snapshot.fetchedCount >= overviewTraceLimit
 
 	result := models.Overview{
-		ServiceCount:   len(names),
+		ServiceCount:   len(snapshot.serviceNames),
 		RecentTraces:   summaries,
 		SampleCount:    sampleCount,
 		MetricsPartial: partial,
@@ -322,8 +420,12 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 	if sampleCount > 0 {
 		average := durationTotal / float64(sampleCount)
 		rate := float64(errorCount) / float64(sampleCount)
+		p50 := nearestRankDuration(durations, 50)
+		p95 := nearestRankDuration(durations, 95)
 		result.AverageDurationMs = &average
 		result.ErrorRate = &rate
+		result.P50DurationMs = &p50
+		result.P95DurationMs = &p95
 	}
 	if len(result.RecentTraces) > defaultTraceLimit {
 		result.RecentTraces = result.RecentTraces[:defaultTraceLimit]
@@ -331,25 +433,33 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// nearestRankDuration returns the nearest-rank percentile of ascending
+// durations: index = ceil(p/100*n)-1, clamped to the slice bounds.
+func nearestRankDuration(durations []float64, percentile float64) float64 {
+	if len(durations) == 0 {
+		return 0
+	}
+	index := int(math.Ceil(percentile/100*float64(len(durations)))) - 1
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(durations) {
+		index = len(durations) - 1
+	}
+	return durations[index]
+}
+
 func (a *API) dependencies(w http.ResponseWriter, r *http.Request) {
-	traces, err := a.jaeger.FindTraces(r.Context(), "", "", overviewTraceLimit)
+	snapshot, err := a.loadSnapshot(r.Context())
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
-	checkoutTraces := make([]models.TraceDetail, 0, len(traces))
-	for _, trace := range traces {
-		summary := jaeger.Summarize(trace)
-		if isCheckoutTrace(summary) {
-			checkoutTraces = append(checkoutTraces, trace)
-		}
-	}
 
-	statuses := a.serviceStatuses(r.Context())
-	nodes := a.canonicalNodes(statuses)
-	if len(checkoutTraces) > 0 {
-		observedNodes, edges := jaeger.DependenciesFromTraces(checkoutTraces)
-		nodes = mergeObservedNodes(nodes, observedNodes, statuses)
+	nodes := a.canonicalNodes(snapshot.statuses)
+	if len(snapshot.traces) > 0 {
+		observedNodes, edges := jaeger.DependenciesFromTraces(snapshot.traces)
+		nodes = mergeObservedNodes(nodes, observedNodes, snapshot.statuses)
 		writeJSON(w, http.StatusOK, models.Dependencies{
 			DataSource: "telemetry",
 			Nodes:      nodes,

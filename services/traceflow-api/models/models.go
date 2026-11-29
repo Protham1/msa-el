@@ -70,6 +70,8 @@ type Dependencies struct {
 type Overview struct {
 	TotalTraces       *int           `json:"totalTraces"`
 	AverageDurationMs *float64       `json:"averageDurationMs"`
+	P50DurationMs     *float64       `json:"p50DurationMs"`
+	P95DurationMs     *float64       `json:"p95DurationMs"`
 	ErrorCount        *int           `json:"errorCount"`
 	ErrorRate         *float64       `json:"errorRate"`
 	ServiceCount      int            `json:"serviceCount"`

@@ -102,14 +102,18 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
     {
       label: "Total traces",
       value: overview?.totalTraces != null ? formatCount(overview.totalTraces) : "—",
-      meta: overview?.totalTraces != null ? "Retained in Jaeger" : "Partial trace sample",
+      meta: overview?.metricsPartial
+        ? `Partial sample · ${formatCount(overview.sampleCount)} checkout traces`
+        : "Retained in Jaeger",
       icon: Activity,
       tone: "accent",
     },
     {
       label: "Average latency",
       value: overview?.averageDurationMs != null ? `${formatMs(overview.averageDurationMs)} ms` : "—",
-      meta: "End-to-end across traces",
+      meta: overview?.p50DurationMs != null && overview?.p95DurationMs != null
+        ? `p50 ${formatMs(overview.p50DurationMs)} ms · p95 ${formatMs(overview.p95DurationMs)} ms`
+        : "End-to-end across traces",
       icon: Clock3,
       tone: "violet",
     },
