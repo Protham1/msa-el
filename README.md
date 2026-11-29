@@ -1,622 +1,546 @@
 # TraceFlow
 
-A distributed tracing demonstration built with Go microservices, OpenTelemetry, and Jaeger. TraceFlow simulates a real-world e-commerce checkout flow across five independently running services, making the invisible journey of a single request visible through distributed traces.
+[![CI](https://github.com/vishruthmd/msa-el/actions/workflows/ci.yml/badge.svg)](https://github.com/vishruthmd/msa-el/actions/workflows/ci.yml)
 
----
+TraceFlow is a hands-on distributed-tracing demo. One checkout request crosses **five Go
+business services** and a **Go backend-for-frontend (BFF)**, and every hop is exported
+with OpenTelemetry to Jaeger v2. A React dashboard turns the trace into a waterfall, a
+service map, deterministic findings, and before/after comparisons.
 
-## Why Distributed Tracing?
+Logs tell you what one service did. A trace tells you where one request spent its time
+across all of them.
 
-In a monolithic application, debugging is straightforward — you read one log file, set one breakpoint, and follow one call stack. But the moment you split your application into microservices, a single user action (like clicking "Checkout") triggers a chain of HTTP calls across multiple independent processes, each with its own logs, its own errors, and its own latency.
+## What this demonstrates
 
-**The core problem:** When a checkout request takes 5 seconds instead of 200ms, which service caused the delay? When an order fails, did the payment service reject it, or did the inventory service time out? Traditional logging can't answer these questions easily because each service only sees its own piece of the puzzle.
-
-### What is a Trace?
-
-A **trace** represents the complete lifecycle of a single request as it travels through your distributed system. Think of it as a unique receipt that follows your request everywhere it goes.
-
-```
-One checkout request = One trace
-```
-
-Each trace is identified by a globally unique **Trace ID** (e.g., `4bf92f3577b34da6a3ce929d0e0e4736`). Every service that handles this request tags its work with this same ID, creating a connected story across service boundaries.
-
-### What is a Span?
-
-A **span** represents a single unit of work within a trace. Each service creates one or more spans to describe what it did and how long it took.
-
-```
-Trace (checkout request)
-├── Span: gateway.server         [0ms ─────────────────────── 350ms]
-│   └── Span: checkout.process   [2ms ────────────────────── 348ms]
-│       ├── Span: auth.server    [10ms ──── 115ms]
-│       │   └── Span: auth.validate [12ms ── 112ms]  (100ms simulated delay)
-│       └── Span: order.server   [120ms ─────────────────── 345ms]
-│           └── Span: order.process [122ms ──────────────── 343ms]
-│               ├── Span: payment.server   [125ms ──── 230ms]  ← concurrent
-│               │   └── Span: payment.charge [127ms ── 228ms]
-│               └── Span: inventory.server [125ms ── 180ms]    ← concurrent
-│                   └── Span: inventory.check [127ms ── 178ms]
-```
-
-Each span records:
-- **Operation name** — what work was performed (`checkout.process`, `payment.charge`)
-- **Start time and duration** — exactly when it started and how long it took
-- **Parent span ID** — which span triggered this one (forming the hierarchy)
-- **Status** — success or error
-- **Attributes and events** — additional metadata and error details
-
-### Context Propagation (W3C Trace Context)
-
-The magic that connects spans across services is **context propagation**. When Gateway calls Auth, it doesn't just send the business request — it also injects a special HTTP header called `traceparent`:
-
-```
-traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
-              ──  ────────────── trace id ──────────────  ── parent ──  flags
-```
-
-The receiving service (Auth) extracts this header, learns the trace ID and the calling span's ID, and creates its own span as a **child** of the caller. This is how a single trace connects work across five independently running processes — they all share the same trace ID, passed through HTTP headers.
-
-This project uses the **W3C Trace Context** standard, which is the industry-standard propagation format supported by OpenTelemetry, Jaeger, Zipkin, Datadog, and most modern observability platforms.
-
-### Why Not Just Use Logs?
-
-| Capability | Logs | Distributed Tracing |
-|---|---|---|
-| See what one service did | ✅ | ✅ |
-| Correlate across services | ❌ Manual grep | ✅ Automatic via Trace ID |
-| See request duration breakdown | ❌ Timestamps only | ✅ Waterfall visualization |
-| Identify the slowest service | ❌ Guesswork | ✅ Span duration comparison |
-| Detect concurrent vs sequential calls | ❌ | ✅ Visual overlap in timeline |
-| Find the root cause of failures | ❌ Check every log | ✅ Error span with full call path |
-
----
+- One trace ID shared by six independently running Go processes.
+- W3C Trace Context propagation over HTTP (`traceparent`).
+- Sequential work (Gateway → Auth → Order) versus concurrent work (Order → Payment and
+  Inventory in parallel goroutines).
+- **Self-time** bottlenecks: span duration minus the time covered by direct children.
+- Error propagation and error origin across service boundaries.
+- Fault injection with before/after comparison, without editing code.
+- The difference between trace-derived telemetry and a live reachability probe.
+- Jaeger v2 persistence with Badger, plus the sampling and export limits of a demo.
 
 ## Architecture
 
-### Request Flow
-
-A single checkout request travels through all five services:
-
-```
-Client (curl / browser)
+```text
+Browser
   │
   ▼
-┌─────────────────────────────┐
-│  Gateway Service (:8080)    │  Entry point — orchestrates the checkout
-│  POST /checkout             │
-└─────────┬───────────────────┘
-          │  POST /validate
-          ▼
-┌─────────────────────────────┐
-│  Auth Service (:8081)       │  Validates the request (simulated)
-│  POST /validate             │
-└─────────┬───────────────────┘
-          │  POST /orders
-          ▼
-┌─────────────────────────────┐
-│  Order Service (:8082)      │  Orchestrates payment + inventory
-│  POST /orders               │
-└─────────┬──────────┬────────┘
-          │          │
-          ▼          ▼         ← concurrent goroutines
-┌──────────────┐ ┌──────────────┐
-│ Payment      │ │ Inventory    │
-│ Service      │ │ Service      │
-│ (:8083)      │ │ (:8084)      │
-│ POST /charge │ │ POST /check  │
-└──────────────┘ └──────────────┘
+dashboard :5173  (nginx: static SPA + /api/* proxy)
+  │
+  └── /api/* ──▶ traceflow-api :8090  (BFF)
+                       │
+                       │ POST /checkout
+                       ▼
+                  gateway :8080
+                    ├── POST /validate ──▶ auth-service :8081
+                    └── POST /orders ────▶ order-service :8082
+                                               ├── POST /charge ──▶ payment-service :8083
+                                               └── POST /check ───▶ inventory-service :8084
+
+traceflow-api ── query ──▶ Jaeger :16686
+all six Go services ── OTLP/HTTP :4318 ──▶ Jaeger (Badger storage)
 ```
 
-**Key design decisions:**
-- Gateway calls Auth **then** Order (sequential — auth must pass before ordering)
-- Order calls Payment and Inventory **concurrently** (using Go goroutines — both are independent)
-- Total checkout duration ≈ Auth time + max(Payment time, Inventory time), not the sum of all services
+The five business services are `gateway`, `auth-service`, `order-service`,
+`payment-service`, and `inventory-service`. `traceflow-api` is the sixth Go module: it is
+the BFF that queries Jaeger, exposes the dashboard API, runs checkouts, and drives the
+simulators. The dashboard is a separate React/Vite module.
 
-### Technology Stack
+| Module | Port | Role |
+| --- | --- | --- |
+| `gateway` | 8080 | Checkout entry point; calls Auth, then Order |
+| `auth-service` | 8081 | Simulated validation, with delay/failure controls |
+| `order-service` | 8082 | Calls Payment and Inventory concurrently |
+| `payment-service` | 8083 | Simulated charge, with delay/failure controls |
+| `inventory-service` | 8084 | Simulated stock check, with a delay control |
+| `traceflow-api` | 8090 | BFF: Jaeger queries, dashboard API, scenarios, seeding |
+| `dashboard` | 5173 | React dashboard; nginx proxies `/api/*` to the BFF |
 
-| Component | Technology | Purpose |
-|---|---|---|
-| Microservices | Go + `net/http` | Five independent HTTP services |
-| Instrumentation | OpenTelemetry Go SDK | Create spans, propagate context |
-| HTTP Instrumentation | `otelhttp` | Automatic span creation for HTTP handlers and clients |
-| Trace Export | OTLP over HTTP | Send spans to Jaeger via port 4318 |
-| Trace Backend | Jaeger v2 (all-in-one mode) | Collect, store, and query traces |
-| Propagation | W3C Trace Context | `traceparent` header across service boundaries |
+In production mode (the Compose dashboard), the browser only talks to port `5173`.
+nginx serves the built SPA and proxies `/api/*` to `traceflow-api:8090`, so there is no
+CORS hop. The Vite dev server calls `http://localhost:8090` directly instead.
 
-### Project Structure
+The Go handlers bound request bodies where they read them and use HTTP server timeouts;
+Order waits for both downstream calls before replying, and the services shut down
+gracefully on SIGTERM.
 
-```
-msa-el/
-├── services/
-│   ├── gateway/              # Port 8080 — Entry point
-│   │   ├── main.go           # HTTP handlers: /checkout, /health
-│   │   ├── tracing.go        # OpenTelemetry tracer initialization
-│   │   ├── go.mod
-│   │   └── go.sum
-│   │
-│   ├── auth-service/         # Port 8081 — Auth validation
-│   │   ├── main.go           # HTTP handlers: /validate, /health
-│   │   ├── tracing.go        # OpenTelemetry tracer initialization
-│   │   ├── go.mod
-│   │   └── go.sum
-│   │
-│   ├── order-service/        # Port 8082 — Order orchestration
-│   │   ├── main.go           # HTTP handlers: /orders, /health
-│   │   ├── tracing.go        # OpenTelemetry tracer initialization
-│   │   ├── go.mod
-│   │   └── go.sum
-│   │
-│   ├── payment-service/      # Port 8083 — Payment processing
-│   │   ├── main.go           # HTTP handlers: /charge, /config, /health
-│   │   ├── tracing.go        # OpenTelemetry tracer initialization
-│   │   ├── go.mod
-│   │   └── go.sum
-│   │
-│   ├── inventory-service/    # Port 8084 — Inventory check
-│   │   ├── main.go           # HTTP handlers: /check, /config, /health
-│   │   ├── tracing.go        # OpenTelemetry tracer initialization
-│   │   ├── go.mod
-│   │   └── go.sum
-│
-│   └── traceflow-api/         # Port 8090 — Dashboard backend-for-frontend
-│       ├── main.go
-│       ├── handlers/
-│       ├── jaeger/
-│       ├── models/
-│       ├── tracing.go
-│       ├── go.mod
-│       └── go.sum
-│
-├── features.md               # Full feature specification
-├── api_guide.md               # TraceFlow API scope and verification record
-└── Readme.md                 # This file
-```
+## Quickstart
 
----
-
-## Services
-
-### Gateway (`:8080`)
-
-The single entry point for checkout requests. It calls Auth first, and if authentication passes, forwards the request to Order.
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Health check |
-| `/checkout` | POST | Full checkout flow: Auth → Order |
-
-**Environment variables:**
-| Variable | Default | Description |
-|---|---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `localhost:4318` | Jaeger OTLP receiver |
-| `AUTH_SERVICE_URL` | `http://localhost:8081` | Auth service base URL |
-| `ORDER_SERVICE_URL` | `http://localhost:8082` | Order service base URL |
-
-### Auth Service (`:8081`)
-
-Simulates request authentication with a 100ms processing delay.
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Health check |
-| `/validate` | POST | Validate request (simulated — always succeeds) |
-
-### Order Service (`:8082`)
-
-Orchestrates downstream calls to Payment and Inventory **concurrently** using goroutines. Both calls receive the same parent trace context, so they appear as sibling spans in the trace.
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Health check |
-| `/orders` | POST | Process order: calls Payment + Inventory concurrently |
-
-**Environment variables:**
-| Variable | Default | Description |
-|---|---|---|
-| `PAYMENT_SERVICE_URL` | `http://localhost:8083` | Payment service base URL |
-| `INVENTORY_SERVICE_URL` | `http://localhost:8084` | Inventory service base URL |
-
-### Payment Service (`:8083`)
-
-Simulates payment processing with **configurable delay and failure** — this is what makes traces interesting to explore.
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Health check |
-| `/charge` | POST | Process payment (affected by delay/failure settings) |
-| `/config` | GET | Read current delay and failure settings |
-| `/config` | POST | Update delay and failure settings |
-
-**Configuration (env vars or `/config` endpoint):**
-| Variable | Default | Description |
-|---|---|---|
-| `PAYMENT_DELAY_MS` | `0` | Simulated processing delay in milliseconds |
-| `PAYMENT_FAILURE` | `false` | When `true`, returns HTTP 500 with error span |
-
-### Inventory Service (`:8084`)
-
-Simulates an inventory availability check with configurable delay.
-
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Health check |
-| `/check` | POST | Check inventory (always returns in-stock) |
-| `/config` | GET | Read current delay setting |
-| `/config` | POST | Update delay setting |
-
-**Configuration:**
-| Variable | Default | Description |
-|---|---|---|
-| `INVENTORY_DELAY_MS` | `0` | Simulated processing delay in milliseconds |
-
----
-
-## How to Run
-
-The fastest path is Docker Compose:
+Requirements: Docker with Docker Compose v2. The first build takes a few minutes because
+it compiles six Go modules and the dashboard.
 
 ```bash
-docker compose up --build
+docker compose up -d --build --wait
 ```
 
-This builds and starts Jaeger, the five business services, the TraceFlow API, and the dashboard (served as a production build on port `5173`). Wait for the health checks to pass, then open [http://localhost:5173](http://localhost:5173).
+`--wait` returns when the health checks pass. If it fails, see
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). Then open:
 
-For live-reload development (Go services with `go run .` and the Vite dev server), see [Local Setup for Teammates](#local-setup-for-teammates) at the end of this README.
+| What | URL |
+| --- | --- |
+| Dashboard | <http://localhost:5173> |
+| Jaeger UI | <http://localhost:16686> |
+| API health | <http://localhost:8090/api/health> |
 
----
+On a fresh stack, Jaeger has no checkout traces yet. Seed a few healthy checkouts:
 
-## Demo Walkthrough
-
-Start the stack with `docker compose up --build` (or the manual setup at the end of this README) before following the walkthrough.
-
-### 1. Normal Checkout
-
-Send a checkout request through the full pipeline:
-
-```powershell
-curl.exe -s -X POST http://localhost:8080/checkout
+```bash
+curl -s -X POST "http://localhost:8090/api/demo/seed?count=5"
 ```
 
-Expected response:
-```json
-{
-  "status": "success",
-  "message": "checkout completed",
-  "order": {
-    "status": "confirmed",
-    "orderId": "ORD-1795757087225",
-    "payment": { "status": "charged" },
-    "inventory": { "status": "reserved" }
-  }
-}
+`count` is optional (default `5`, allowed `1`–`10`). Seeding applies the baseline
+configuration and leaves it active, so the dashboard's manual checkout also produces a
+healthy trace. The **Generate sample traffic** button in the Scenario lab does the same
+thing. You can also run a checkout from the dashboard or with:
+
+```bash
+curl -s -X POST http://localhost:8090/api/demo/checkout
 ```
 
-**View the trace in Jaeger:**
-1. Open [http://localhost:16686](http://localhost:16686)
-2. Select **gateway** from the Service dropdown
-3. Click **Find Traces**
-4. Click the trace — you'll see a waterfall showing all 5 services
-5. Notice that Payment and Inventory spans **overlap** (concurrent execution)
+`make up` is a shortcut for the Compose command. Stop the stack with
+`docker compose down`; reset trace history with `docker compose down -v` (see
+[Persistence and reset](#persistence-and-reset)).
 
-### 2. Delayed Payment (Bottleneck Detection)
+## Five-minute demo
 
-Add a 3-second delay to the Payment service:
+Follow this once the stack is healthy. The dashboard pages are listed in
+[Dashboard routes](#dashboard-routes); the API equivalents use the same scenario IDs.
 
-```powershell
-curl.exe -s -X POST -H "Content-Type: application/json" -d "{\"delayMs\":3000}" http://localhost:8083/config
+### 1. Baseline: one request, six services (0:00–1:00)
+
+Seed five checkouts, open the dashboard, and open the newest trace from `/traces`.
+An API-triggered checkout normally has **about 16 spans across 6 services** and takes
+roughly **100 ms plus local overhead**; the Auth service's 100 ms simulated sleep usually
+dominates.
+
+Look for the nested span tree and the overlapping Payment and Inventory branches. Under
+the bottleneck banner, the **Findings** panel usually calls out the concurrency saving at
+`order-service`. A direct `POST http://localhost:8080/checkout` starts at Gateway instead
+and normally has **14 spans across 5 services**.
+
+### 2. Slow payment: make one branch the bottleneck (1:00–2:30)
+
+In the **Scenario lab** on the overview, run **Slow payment** (`slow-payment`). The
+scenario captures a baseline checkout, applies a 1,500 ms payment delay, captures a second
+checkout, and leaves the delay active. The fault trace takes roughly **1.5 s** instead of
+about 100 ms.
+
+Open the fault trace:
+
+- `payment.charge` is the longest span and the measured bottleneck.
+- Inventory still finishes quickly, but the order step waits for Payment.
+- Findings calls out the self-time bottleneck at `payment-service`; the waiting
+  `order-service` parent is not blamed for the delay.
+
+### 3. Compare the two traces (2:30–3:15)
+
+Open **Compare** at:
+
+```text
+http://localhost:5173/compare?left=<baselineTraceId>&right=<faultTraceId>
 ```
 
-Run another checkout:
+The scenario response includes `baseline.traceId` and `fault.traceId`; the dashboard's
+scenario result links to both and offers a **Compare baseline and fault** shortcut. The
+Compare page shows side-by-side duration, span count, service timing, and each side's
+bottleneck; numeric deltas are right minus left. For `slow-payment` the span/service sets
+should match; the duration delta is roughly the injected 1,500 ms, and the bottleneck moves
+from Auth (healthy) to Payment (slow).
 
-```powershell
-curl.exe -s -X POST http://localhost:8080/checkout
+### 4. Payment failure: follow the error (3:15–4:15)
+
+Run **Payment failure** (`payment-failure`). Payment returns HTTP 500; Order, Gateway, and
+the API turn that into a failed checkout.
+
+Open the fault trace and read top-down, then bottom-up:
+
+- `payment.charge` has error status and a recorded exception event.
+- The error status propagates through `order.process`, `checkout.process`, and the
+  Gateway/API spans.
+- Findings reports the **error origin** at `payment-service`.
+- The bottleneck banner still measures latency; it does not claim to explain the failure.
+
+### 5. Reset and read the lab notes (4:15–5:00)
+
+Every non-baseline scenario leaves its fault active. Run **Baseline** (`baseline`) in the
+Scenario lab, or use the simulation controls to restore Auth 100 ms, Payment 0 ms,
+Inventory 0 ms, and clear both failure switches. Then open a trace for any remaining
+question, or continue with the longer [classroom lab](docs/DEMO.md).
+
+## Dashboard routes
+
+| Route | Purpose |
+| --- | --- |
+| `/` | Overview, service health, checkout, simulator controls, Scenario lab |
+| `/services` | Service map with probe status and sampled latency |
+| `/traces` | Trace table, filters, search by trace ID |
+| `/traces/:traceId` | Waterfall, span tree, inspector, bottleneck, Findings |
+| `/compare?left=<traceId>&right=<traceId>` | Side-by-side trace comparison |
+
+The **Findings** panel is deterministic: the same trace always produces the same
+findings. It can report error origin (or no error spans), the self-time bottleneck,
+concurrency savings, sequential hand-off, incomplete span collection, and unaccounted
+entry-point time. It shows at most five findings.
+
+## Simulator controls
+
+The dashboard's **Simulation** panel and the BFF API control the same in-process
+simulators:
+
+| Service | Controls | Effect |
+| --- | --- | --- |
+| Auth | Delay (ms), failure | Delay is applied in `auth.validate`; failure returns HTTP 401 |
+| Payment | Delay (ms), failure | Delay is applied in `payment.charge`; failure returns HTTP 500 |
+| Inventory | Delay (ms) | Delay is applied in `inventory.check`; always returns in stock |
+
+The scenario presets use a 100 ms Auth delay and 1,500 ms faults. Scenario IDs are
+`baseline`, `slow-payment`, `payment-failure`, `slow-inventory`, `both-slow`, `slow-auth`,
+and `auth-failure`.
+
+> **Fault scenarios leave the fault active.** They are not one-shot toggles. Run
+> `baseline` or reset the controls before capturing a "clean" trace. Simulator state lives
+> in each service process, so restarting a service (or the stack) restores its environment
+> defaults.
+
+Reset through the BFF with a full configuration object:
+
+```bash
+curl -s -X PUT http://localhost:8090/api/demo/config \
+  -H 'Content-Type: application/json' \
+  -d '{"auth":{"delayMs":100,"failure":false},"payment":{"delayMs":0,"failure":false},"inventory":{"delayMs":0}}'
 ```
 
-**What to observe in Jaeger:**
-- The total trace duration is now ~3.2 seconds instead of ~200ms
-- The Payment span is clearly the longest — it's the **bottleneck**
-- Inventory still completes in ~50ms but the trace waits for Payment
-- This is exactly how you identify performance issues in production
+The individual services also expose `GET`/`POST /config` (Auth on `:8081`, Payment on
+`:8083`, Inventory on `:8084`) for direct experiments.
 
-### 3. Payment Failure (Error Propagation)
+## Persistence and reset
 
-Enable payment failure and reset the delay:
+Jaeger v2 stores spans in Badger on the Compose named volume `jaeger-data`:
 
-```powershell
-curl.exe -s -X POST -H "Content-Type: application/json" -d "{\"delayMs\":0,\"failure\":true}" http://localhost:8083/config
-```
+- `docker compose down` and `docker compose restart jaeger` **keep** trace history.
+- `docker compose down -v` **deletes** the volume and all traces. The next
+  `docker compose up -d --wait` recreates it.
+- Retention is **30 days** (`ttl.spans: 720h` in `infra/jaeger/config.yaml`). Badger
+  removes expired records during its maintenance cycle.
+- `jaeger-data-init` is a one-shot container that creates the Badger directories and
+  fixes their ownership before Jaeger starts.
 
-Run another checkout:
+The Compose file uses `jaegertracing/jaeger:2.23.0` with
+[`infra/jaeger/config.yaml`](infra/jaeger/config.yaml). The `all-in-one` tag does not exist
+for Jaeger 2.23.
 
-```powershell
-curl.exe -s -X POST http://localhost:8080/checkout
-```
+Badger is single-node demo storage, not a backup or HA setup. See
+[`infra/README.md`](infra/README.md) for the storage details.
 
-Expected response:
-```json
-{
-  "error": "payment_failed",
-  "message": "payment processing failed (simulated)"
-}
-```
+## Ports
 
-**What to observe in Jaeger:**
-- The Payment span is marked with an **error status** (red)
-- The error includes a recorded exception event
-- The Order and Gateway spans also reflect the failure
-- You can trace exactly which service caused the checkout to fail
-
-### 4. Reset to Normal
-
-```powershell
-curl.exe -s -X POST -H "Content-Type: application/json" -d "{\"delayMs\":0,\"failure\":false}" http://localhost:8083/config
-```
-
----
-
-## How OpenTelemetry is Configured
-
-Each service follows the same instrumentation pattern:
-
-### 1. Tracer Initialization (`tracing.go`)
-
-```go
-exporter, _ := otlptracehttp.New(ctx,
-    otlptracehttp.WithEndpoint("localhost:4318"),  // Jaeger OTLP receiver
-    otlptracehttp.WithInsecure(),
-)
-
-tp := sdktrace.NewTracerProvider(
-    sdktrace.WithBatcher(exporter),                // Batch spans before sending
-    sdktrace.WithResource(resource.NewWithAttributes(
-        "", attribute.String("service.name", "gateway"),  // Identify this service
-    )),
-)
-```
-
-### 2. HTTP Server Instrumentation (`main.go`)
-
-```go
-// Wrap the HTTP handler — automatically creates a span for every incoming request
-handler := otelhttp.NewHandler(mux, "gateway.server")
-http.ListenAndServe(":8080", handler)
-```
-
-### 3. HTTP Client Instrumentation
-
-```go
-// Wrap the HTTP transport — automatically creates a span for every outgoing request
-// and injects the traceparent header for context propagation
-client := &http.Client{
-    Transport: otelhttp.NewTransport(http.DefaultTransport),
-}
-```
-
-### 4. Manual Span Creation
-
-```go
-tracer := otel.Tracer("gateway")
-ctx, span := tracer.Start(r.Context(), "checkout.process")
-defer span.End()
-
-// Error recording
-span.SetStatus(codes.Error, "payment failed")
-span.RecordError(err)
-```
-
----
-
-## Ports Summary
-
-| Port | Service | Purpose |
-|---|---|---|
+| Port | Component | Purpose |
+| --- | --- | --- |
 | 8080 | Gateway | Checkout entry point |
-| 8081 | Auth Service | Request validation |
-| 8082 | Order Service | Order orchestration |
-| 8083 | Payment Service | Payment processing |
-| 8084 | Inventory Service | Stock availability |
-| 8090 | TraceFlow API | Dashboard backend-for-frontend |
-| 4318 | Jaeger | OTLP HTTP receiver (spans go here) |
+| 8081 | Auth service | Request validation and simulator |
+| 8082 | Order service | Order orchestration |
+| 8083 | Payment service | Payment simulator |
+| 8084 | Inventory service | Inventory simulator |
+| 8090 | TraceFlow API (BFF) | Dashboard API, scenarios, seeding |
+| 5173 | Dashboard | nginx-served SPA and `/api/*` proxy |
 | 16686 | Jaeger | UI and query API |
+| 4318 | Jaeger | OTLP/HTTP receiver (spans go here) |
 
----
+Jaeger's OTLP/gRPC receiver on 4317 is enabled inside the container but is not published
+by Compose; this demo uses OTLP/HTTP on 4318.
 
-## Stopping Everything
+## How tracing works
 
-If you started with Docker Compose:
+### Trace, span, context
+
+A **trace** is the complete lifecycle of one request. A checkout is one trace, identified
+by a globally unique trace ID. A **span** is one unit of work inside it: an operation name,
+a start time and duration, a parent span ID, a status, attributes, and events.
+
+When Gateway calls Auth, the OpenTelemetry HTTP client injects a W3C `traceparent` header:
+
+```text
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+              ──  ────────────── trace ID ──────────────  ── parent ──  flags
+```
+
+Auth extracts the trace ID and parent span ID and creates its span as a child of the
+caller. Every downstream service repeats the pattern, so six processes contribute to one
+connected story. This project uses the W3C Trace Context format, the same propagation
+standard supported by Jaeger, Zipkin, and most observability platforms.
+
+### Observed span tree
+
+A manual checkout through the BFF (`POST /api/demo/checkout`) looks like this:
+
+```text
+traceflow-api  POST /api/demo/checkout          (root)
+└── traceflow-api  HTTP POST                    (outbound client span)
+    └── gateway  POST /checkout                 (server span)
+        └── gateway  checkout.process
+            ├── gateway  HTTP POST              (auth client span)
+            │   └── auth-service  POST /validate
+            │       └── auth-service  auth.validate        ~100 ms
+            └── gateway  HTTP POST              (order client span)
+                └── order-service  POST /orders
+                    └── order-service  order.process
+                        ├── order-service  HTTP POST  (payment, concurrent)
+                        │   └── payment-service  POST /charge
+                        │       └── payment-service  payment.charge
+                        └── order-service  HTTP POST  (inventory, concurrent)
+                            └── inventory-service  POST /check
+                                └── inventory-service  inventory.check
+```
+
+A manual dashboard checkout starts with `POST /api/demo/checkout`; seeded and scenario
+checkouts get their own root `demo.checkout` span instead. The rest of the tree is the
+same.
+
+Gateway calls Auth **then** Order. Order calls Payment and Inventory **concurrently**, so
+the order step costs roughly `max(payment, inventory)`, not their sum. That overlap is
+visible in the waterfall and is summarized by the concurrency finding.
+
+### Self-time and Findings
+
+Wall-clock duration alone can blame a parent for work done by its children. TraceFlow's
+bottleneck uses **self-time**:
+
+```text
+self-time = span duration − union of direct-child intervals
+```
+
+Concurrent children are counted once. A span that waits 1.5 s on Payment is not the
+bottleneck if its own work is negligible; `payment.charge` is. The Findings panel applies
+this and a small set of deterministic heuristics to explain the trace without guessing.
+
+### Why not just logs?
+
+| Question | Logs | Distributed tracing |
+| --- | --- | --- |
+| What did one service do? | Yes | Yes |
+| Which service was slow? | Correlate timestamps by hand | Waterfall and self-time |
+| Concurrent or sequential? | Not visible | Overlapping spans |
+| Where did an error start? | Inspect every service's logs | Error span plus parent chain |
+
+## API
+
+The BFF serves JSON on `http://localhost:8090` (or same-origin under
+`http://localhost:5173/api/...` in the Compose dashboard).
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/health` | API health; also checks Jaeger reachability |
+| `GET` | `/api/overview` | Overview metrics, p50/p95, recent checkout traces |
+| `GET` | `/api/services` | Canonical services with probe-backed status |
+| `GET` | `/api/traces` | Checkout trace summaries; `limit`, `service`, `tags` |
+| `GET` | `/api/traces/{traceID}` | Full trace detail and spans |
+| `GET` | `/api/dependencies` | Service graph with sampled node latency/counts |
+| `POST` | `/api/demo/checkout` | Run one checkout through Gateway |
+| `GET` | `/api/demo/config` | Read Auth, Payment, and Inventory settings |
+| `PUT` | `/api/demo/config` | Apply a full simulator configuration |
+| `GET` | `/api/demo/scenarios` | List scenario presets |
+| `POST` | `/api/demo/scenarios/{id}/run` | Capture baseline + fault checkouts for a preset |
+| `POST` | `/api/demo/seed?count=N` | Apply baseline and run 1–10 checkouts |
+
+Notes:
+
+- Trace search and overview cover the previous **24 hours** and only include checkout
+  traces; health/config control-plane requests are filtered before export.
+- The BFF caches one shared checkout snapshot for about **2 seconds**, so the overview,
+  service/dependency metrics, and unfiltered trace searches agree with each other.
+- `GET /api/traces` defaults to 20 results (maximum 1,000). `tags` is a Jaeger v3
+  structured filter encoded as JSON.
+- Scenario runs return `baseline` and `fault` checkout results, each with a `traceId`.
+  An unknown scenario ID returns 404.
+- `PUT /api/demo/config` requires all fields (`auth.delayMs`, `auth.failure`,
+  `payment.delayMs`, `payment.failure`, `inventory.delayMs`). The dashboard sends the full
+  object.
+- The API maps Jaeger's stable `/api/v3/*` query responses into dashboard-owned DTOs.
+
+Example: run a scenario and keep the returned trace IDs for Compare.
 
 ```bash
-docker compose down
+curl -s -X POST http://localhost:8090/api/demo/scenarios/slow-payment/run
 ```
 
-If you used the manual setup, stop the Go services, API, and dashboard by pressing `Ctrl+C` in their terminals. Then stop Jaeger:
+## Configuration
 
-```powershell
-docker stop jaeger
+Host-run defaults for the API and Auth simulator are in [`.env.example`](.env.example);
+Payment and Inventory default to `0` in code. Compose sets its own container-internal URLs
+in `docker-compose.yml`.
+
+| Variable | Default | Used by | Notes |
+| --- | --- | --- | --- |
+| `TRACEFLOW_API_PORT` | `8090` | API | HTTP listen port |
+| `JAEGER_QUERY_URL` | `http://localhost:16686` | API | Jaeger query base URL |
+| `GATEWAY_URL` | `http://localhost:8080` | API | Checkout target |
+| `AUTH_SERVICE_URL` | `http://localhost:8081` | Gateway, API | Validation and probe target |
+| `ORDER_SERVICE_URL` | `http://localhost:8082` | Gateway, API | Order target and probe |
+| `PAYMENT_SERVICE_URL` | `http://localhost:8083` | Order, API | Charge target and probe |
+| `INVENTORY_SERVICE_URL` | `http://localhost:8084` | Order, API | Check target and probe |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `localhost:4318` | All Go services | OTLP/HTTP receiver |
+| `AUTH_DELAY_MS` | `100` | Auth | Initial delay; runtime control overrides |
+| `AUTH_FAILURE` | `false` | Auth | Initial failure state |
+| `PAYMENT_DELAY_MS` | `0` | Payment | Initial delay |
+| `PAYMENT_FAILURE` | `false` | Payment | Initial failure state |
+| `INVENTORY_DELAY_MS` | `0` | Inventory | Initial delay |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | API | Comma-separated browser origins |
+| `VITE_API_BASE_URL` | unset | Dashboard | Dev-only API override; production uses same-origin `/api` |
+
+> **OTLP endpoint gotcha:** the five business services expect `host:port` (for example
+> `jaeger:4318` in Compose or `localhost:4318` on the host). Only `traceflow-api` also
+> accepts a full URL such as `http://jaeger:4318`. Do not append `/v1/traces`; the
+> exporter adds the path.
+
+Business-service simulator environment variables are initial values. The simulator
+endpoints change the live values without restarting anything.
+
+## Testing and CI
+
+```bash
+make check     # go vet, go test, go build for all six Go modules + npm test/build for the dashboard
+make test      # go test for all six Go modules + npm test/build for the dashboard
+make fmt       # gofmt all service Go files
+cd dashboard && npm test   # Vitest unit tests
+docker compose config --quiet
 ```
 
----
+`make check` needs dashboard dependencies once: `cd dashboard && npm ci`. The Makefile
+targets are optional; each command can be run directly from its module directory.
 
-## TraceFlow Dashboard
+| Command | What it does |
+| --- | --- |
+| `make up` | `docker compose up -d --build --wait` |
+| `make down` | `docker compose down` |
+| `make logs` | Follow logs from the stack |
+| `make check` | Vet, test, and build every Go module, then test and build the dashboard |
+| `make test` | Go tests for every module, then test and build the dashboard |
+| `make fmt` | Format service Go files |
+| `make clean` | Remove generated binaries, `dashboard/dist`, and build info |
 
-The React dashboard is in `dashboard/`. It is ready to consume the TraceFlow API on port `8090` and does not contain hardcoded trace or service telemetry.
+CI (`.github/workflows/ci.yml`) runs a Go matrix over all six modules (`go vet`, `go test`,
+`go build`), the dashboard job (`npm ci`, `npm test`, `npm run build`), and
+`docker compose config --quiet` on every push and pull request. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for repository conventions and the scenario/compare
+workflow.
 
-### Start the dashboard
+## Local development
 
-Follow the [Local Setup for Teammates](#local-setup-for-teammates) instructions at the end of this README to install dependencies and start the dashboard.
+Requirements:
 
-The dashboard expects:
+- Go 1.27.1 or newer (each module's `go.mod` pins the version)
+- Node.js 20 or newer with npm
+- Docker with Docker Compose v2 (for Jaeger, or for the full stack)
 
-| API | Default URL |
-|---|---|
-| TraceFlow API | `http://localhost:8090` |
+Clone and enter the repository:
 
-Set a different API origin with:
-
-```env
-VITE_API_BASE_URL=http://localhost:8090
-```
-
-Before the API is running, the Overview, Traces, and Service Map screens show explicit unavailable or waiting states rather than fabricated telemetry.
-
-### Dashboard screens
-
-- `/` — overview metrics, recent traces, checkout trigger, and simulator controls
-- `/services` — React Flow service topology and service detail panel
-- `/traces` — searchable trace table with service and status filters
-- `/traces/:traceId` — trace summary, waterfall, span hierarchy, span inspector, and measured bottleneck
-
-### API contract used by the dashboard
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /api/overview` | Dashboard summary cards and recent activity |
-| `GET /api/services` | Observed services |
-| `GET /api/traces` | Recent trace summaries |
-| `GET /api/traces/:traceID` | Trace detail and spans |
-| `GET /api/dependencies` | Telemetry-derived or static demo topology |
-| `POST /api/demo/checkout` | Trigger a checkout through Gateway |
-| `GET /api/demo/config` | Read Payment and Inventory configuration |
-| `PUT /api/demo/config` | Update Payment and Inventory configuration |
-
-The API listens on `http://localhost:8090` by default and queries Jaeger at `http://localhost:16686`. The five business services are required for checkout and simulator controls; trace browsing requires Jaeger to have stored traces. Configure alternate addresses with:
-
-```env
-TRACEFLOW_API_PORT=8090
-JAEGER_QUERY_URL=http://localhost:16686
-GATEWAY_URL=http://localhost:8080
-PAYMENT_SERVICE_URL=http://localhost:8083
-INVENTORY_SERVICE_URL=http://localhost:8084
-OTEL_EXPORTER_OTLP_ENDPOINT=localhost:4318
-```
-
-The API uses Jaeger 2.23's stable `/api/v3/*` query endpoints and maps OTLP trace responses into dashboard-owned response DTOs. Its service, trace, and dependency routes return observed telemetry; the dependency map uses a labeled demo fallback only when no checkout traces are available. Services only appear as `unknown` health because Jaeger trace data does not establish current process health.
-
-The trace search covers the previous 24 hours. Overview metrics are computed from up to 1,000 returned traces; `totalTraces` is `null` and `metricsPartial` is `true` when the result reaches that cap. `sampleCount` reports the number of traces used in the calculations.
-
-For browser development, the API allows the Vite origins `http://localhost:5173` and `http://127.0.0.1:5173` by default. Override with a comma-separated `CORS_ALLOWED_ORIGINS` value if needed.
-
----
-
-## Local Setup for Teammates
-
-For the one-command path, use `docker compose up --build` from the [How to Run](#how-to-run) section. The steps below run the project on the host in development mode (Go services and Vite with live reload); there is no need to build `.exe` files.
-
-### Requirements
-
-- **Git**
-- **Go 1.27.1 or newer** ([download](https://go.dev/dl/))
-- **Docker Desktop** running ([download](https://www.docker.com/products/docker-desktop/))
-- **Node.js and npm** ([download](https://nodejs.org/))
-
-The Go modules download their dependencies the first time they are run. The dashboard dependencies are installed once with `npm install`.
-
-### 1. Get the project
-
-```powershell
-git clone https://github.com/Protham1/msa-el.git
+```bash
+git clone https://github.com/vishruthmd/msa-el.git
 cd msa-el
 ```
 
-### 2. Start Jaeger
+For the one-command path, use the [Quickstart](#quickstart). To run the Go services and
+the dashboard on the host with live reload, stop any running Compose stack first
+(`docker compose down`) so the host processes can bind the demo ports, then start Jaeger:
 
-Run Jaeger in Docker. It receives traces on port `4318` and serves its UI and query API on port `16686`.
-
-```powershell
-docker run --rm -d --name jaeger `
-  -p 16686:16686 `
-  -p 4318:4318 `
-  jaegertracing/jaeger:2.23.0
+```bash
+docker compose up -d jaeger
 ```
 
-Open the Jaeger UI at [http://localhost:16686](http://localhost:16686).
+This publishes Jaeger on `16686` and `4318` and keeps the Badger volume. Then start each
+Go module from its own directory, in its own terminal (order does not matter; they listen
+independently):
 
-### 3. Start the five Go services
+```bash
+# terminal 1
+cd services/auth-service && go run .
 
-Open a **separate PowerShell terminal for each service** from the project root. Keep each terminal open while using the app.
+# terminal 2
+cd services/gateway && go run .
 
-**Inventory (`:8084`):**
+# terminal 3
+cd services/order-service && go run .
 
-```powershell
-cd services\inventory-service
-go run .
+# terminal 4
+cd services/payment-service && go run .
+
+# terminal 5
+cd services/inventory-service && go run .
+
+# terminal 6
+cd services/traceflow-api && go run .
 ```
 
-**Payment (`:8083`):**
+The host defaults match Compose's published ports: Jaeger at `localhost:16686`, services
+at `localhost:8080`–`8084`, API at `localhost:8090`, OTLP at `localhost:4318`.
 
-```powershell
-cd services\payment-service
-go run .
-```
+Start the dashboard in a seventh terminal:
 
-**Order (`:8082`):**
-
-```powershell
-cd services\order-service
-go run .
-```
-
-**Auth (`:8081`):**
-
-```powershell
-cd services\auth-service
-go run .
-```
-
-**Gateway (`:8080`):**
-
-```powershell
-cd services\gateway
-go run .
-```
-
-### 4. Start the TraceFlow API
-
-Open another PowerShell terminal from the project root:
-
-```powershell
-cd services\traceflow-api
-go run .
-```
-
-The API uses the local defaults: Jaeger at `http://localhost:16686`, Gateway at `http://localhost:8080`, and API port `8090`.
-
-### 5. Start the dashboard
-
-Open another PowerShell terminal from the project root:
-
-```powershell
+```bash
 cd dashboard
-npm install
+npm ci
 npm run dev
 ```
 
-Open the dashboard at [http://localhost:5173](http://localhost:5173).
+Open <http://localhost:5173>. The Vite dev server calls `http://localhost:8090` directly;
+the CORS defaults allow the Vite origin. Set `VITE_API_BASE_URL` only if the API lives
+elsewhere, and restart the dev server after changing it.
 
-### 6. Verify and try a checkout
+Verify a host-run setup:
 
-Check that the five business services are responding:
-
-```powershell
-curl.exe http://localhost:8080/health
-curl.exe http://localhost:8081/health
-curl.exe http://localhost:8082/health
-curl.exe http://localhost:8083/health
-curl.exe http://localhost:8084/health
+```bash
+curl -s http://localhost:8080/health
+curl -s http://localhost:8081/health
+curl -s http://localhost:8082/health
+curl -s http://localhost:8083/health
+curl -s http://localhost:8084/health
+curl -s http://localhost:8090/api/health
+curl -s -X POST "http://localhost:8090/api/demo/seed?count=3"
 ```
 
-Trigger a checkout to generate trace data:
+**PowerShell note:** the same commands work in PowerShell; use `curl.exe` (the `curl`
+alias is `Invoke-WebRequest`), and replace `cd ... && ...` with
+`Push-Location services/<module>; go run .; Pop-Location` if you prefer. `npm ci` and
+`npm run dev` are unchanged. `make` is optional and not required on Windows.
 
-```powershell
-curl.exe -X POST http://localhost:8080/checkout
-```
+Stop host-run terminals with `Ctrl+C`. Stop the Jaeger container with
+`docker compose stop jaeger` (or `docker compose down` to remove the stack containers).
 
-After the trace is exported, view it in the dashboard or in Jaeger. The dashboard's Service Map derives its topology from checkout traces.
+## Limitations
 
-### Stop the project
+TraceFlow is a **local teaching demo**, not a production service.
 
-Press `Ctrl+C` in each terminal running a Go service, the TraceFlow API, or the dashboard. Stop Jaeger with:
+- No authentication, authorization, TLS, or multi-tenancy. Do not expose the ports to an
+  untrusted network.
+- All demo ports are published on the host. The dashboard, API, Jaeger UI, and all five
+  business services are directly reachable.
+- Auth, Payment, and Inventory are simulators. No real payment, stock, or identity system
+  is involved.
+- Overview metrics and service latency/counts are **sampled**. The API scans at most the
+  newest 1,000 traces in the 24-hour window, then keeps checkout traces. When that
+  upstream page is full, `metricsPartial` is `true`, `totalTraces` is `null`, and
+  `sampleCount` describes the checkout traces actually used.
+- Service status is a **TCP reachability probe** (750 ms timeout, 5 s cache), not an HTTP
+  health check. It deliberately creates no spans. A service can be TCP-reachable while
+  its application-level behavior is degraded.
+- Spans are exported in batches (1 s batch timeout per service). A just-finished trace can
+  be incomplete for a few seconds; `/api/traces` may lag and the dashboard refetches recent
+  traces. "Not indexed yet" is normal, not proof of data loss.
+- Trace search covers only the previous 24 hours and only checkout traces. Health and
+  config requests are filtered out to keep the teaching data clean.
+- The Findings completeness heuristic expects a healthy checkout shape (about 16 spans /
+  6 services). A failure that short-circuits before the fan-out can legitimately look
+  "incomplete"; the missing downstream services are the signal.
+- Simulator state is in-process. Restarting a service resets it to environment defaults;
+  scenario runs intentionally leave their fault active.
+- Jaeger uses single-node Badger storage with a 30-day TTL. There is no backup, replication,
+  or HA story. `docker compose down -v` permanently deletes trace history.
+- The comparison view is a client-side read of two trace-detail responses; it compares what
+  Jaeger has indexed, not a statistically controlled experiment.
 
-```powershell
-docker stop jaeger
-```
+## License
+
+MIT. See [LICENSE](LICENSE).
