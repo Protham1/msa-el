@@ -9,6 +9,8 @@ export interface TraceSummary {
   spanCount: number;
   serviceNames: string[];
   hasError: boolean;
+  scenario?: string;
+  phase?: string;
 }
 
 export interface Span {
@@ -70,7 +72,26 @@ export interface CheckoutResult {
   success?: boolean;
   message?: string;
   traceId?: string | null;
+  gatewayStatusCode?: number;
   gatewayResponse?: unknown;
   error?: string;
   [key: string]: unknown;
+}
+
+export interface Scenario {
+  id: string;
+  name: string;
+  description: string;
+  config: DemoConfig;
+}
+
+export interface ScenarioRun {
+  scenario: Scenario;
+  baseline: CheckoutResult;
+  fault: CheckoutResult;
+}
+
+export interface SeedResult {
+  traceIds: string[];
+  runs: CheckoutResult[];
 }

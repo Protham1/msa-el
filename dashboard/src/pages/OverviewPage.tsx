@@ -5,15 +5,27 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock3,
+  FlaskConical,
+  GitCompareArrows,
+  LoaderCircle,
   Network,
   Play,
   RotateCcw,
   Server,
+  Sparkles,
   TriangleAlert,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { CheckoutResult, DemoConfig, Overview, ServiceNode } from "../types/tracing";
+import type {
+  CheckoutResult,
+  DemoConfig,
+  Overview,
+  Scenario,
+  ScenarioRun,
+  SeedResult,
+  ServiceNode,
+} from "../types/tracing";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import TraceTable from "../components/TraceTable";
 import { displayServiceName, formatCount, formatLatency, formatMs, pluralize } from "../lib/format";
@@ -38,6 +50,15 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState("");
   const [configError, setConfigError] = useState("");
+  const [scenarios, setScenarios] = useState<Scenario[]>([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState("");
+  const [scenariosError, setScenariosError] = useState("");
+  const [scenarioRunning, setScenarioRunning] = useState(false);
+  const [scenarioRun, setScenarioRun] = useState<ScenarioRun | null>(null);
+  const [runError, setRunError] = useState("");
+  const [seeding, setSeeding] = useState(false);
+  const [seedResult, setSeedResult] = useState<SeedResult | null>(null);
+  const [seedError, setSeedError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -57,8 +78,34 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
 
   useEffect(() => { void load(); }, [load, refreshKey]);
 
+  const loadConfig = useCallback(async () => {
+    try {
+      setConfig(await api.getConfig());
+    } catch {
+      // Keep the last known config; the controls still render.
+    }
+  }, []);
+
+  useEffect(() => { void loadConfig(); }, [loadConfig, refreshKey]);
+
+  // Scenarios are optional: an older API without the demo routes must not break
+  // the overview. Keep the panel usable for seeding traffic either way.
   useEffect(() => {
-    api.getConfig().then(setConfig).catch(() => undefined);
+    let cancelled = false;
+    setScenariosError("");
+    api.scenarios()
+      .then((data) => {
+        if (cancelled) return;
+        setScenarios(data);
+        setSelectedScenarioId((current) => (
+          data.some((scenario) => scenario.id === current) ? current : data[0]?.id ?? ""
+        ));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setScenariosError(err instanceof Error ? err.message : "Could not load scenario presets.");
+      });
+    return () => { cancelled = true; };
   }, [refreshKey]);
 
   async function runCheckout() {
@@ -72,6 +119,38 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
       setCheckout({ error: err instanceof Error ? err.message : "Checkout request failed" });
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function runSelectedScenario() {
+    if (!selectedScenarioId) return;
+    setScenarioRunning(true);
+    setRunError("");
+    setScenarioRun(null);
+    try {
+      const result = await api.runScenario(selectedScenarioId);
+      setScenarioRun(result);
+      await Promise.all([load(), loadConfig()]);
+    } catch (err) {
+      setScenarioRun(null);
+      setRunError(err instanceof Error ? err.message : "Scenario run failed.");
+    } finally {
+      setScenarioRunning(false);
+    }
+  }
+
+  async function seedTraffic() {
+    setSeeding(true);
+    setSeedError("");
+    setSeedResult(null);
+    try {
+      const result = await api.seed(5);
+      setSeedResult(result);
+      await Promise.all([load(), loadConfig()]);
+    } catch (err) {
+      setSeedError(err instanceof Error ? err.message : "Could not generate sample traffic.");
+    } finally {
+      setSeeding(false);
     }
   }
 
@@ -98,6 +177,8 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   const traces = overview?.recentTraces || [];
   const errorCount = overview?.errorCount;
   const errorRate = overview?.errorRate;
+  const selectedScenario = scenarios.find((scenario) => scenario.id === selectedScenarioId) ?? null;
+  const demoBusy = scenarioRunning || seeding;
   const cards = [
     {
       label: "Total traces",
@@ -242,6 +323,93 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
         </section>
       </div>
 
+      <section className="panel scenario-panel" aria-labelledby="scenario-heading">
+        <div className="panel-header">
+          <div>
+            <h2 id="scenario-heading">Scenario lab</h2>
+            <p>Run a healthy baseline and a faulted checkout, then compare both traces.</p>
+          </div>
+          <span className="scenario-hint">Faults stay active for manual checkouts</span>
+        </div>
+        <div className="scenario-body">
+          <div className="scenario-controls">
+            {scenarios.length > 0 ? (
+              <>
+                <label className="scenario-field">
+                  <span>Preset</span>
+                  <select
+                    value={selectedScenarioId}
+                    disabled={scenarioRunning}
+                    onChange={(event) => setSelectedScenarioId(event.target.value)}
+                  >
+                    {scenarios.map((scenario) => (
+                      <option value={scenario.id} key={scenario.id}>{scenario.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="primary-button scenario-run"
+                  onClick={() => void runSelectedScenario()}
+                  disabled={demoBusy || !selectedScenarioId}
+                >
+                  {scenarioRunning ? <LoaderCircle className="spin" size={15} /> : <FlaskConical size={15} />}
+                  {scenarioRunning ? "Running scenario…" : "Run scenario"}
+                </button>
+              </>
+            ) : (
+              <span className="scenario-muted">
+                {scenariosError ? "No scenario presets loaded." : "Loading scenario presets…"}
+              </span>
+            )}
+            <button
+              className="secondary-button scenario-seed"
+              onClick={() => void seedTraffic()}
+              disabled={demoBusy}
+            >
+              {seeding ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}
+              {seeding ? "Generating sample traffic…" : "Generate sample traffic"}
+            </button>
+          </div>
+
+          {selectedScenario && <p className="scenario-description">{selectedScenario.description}</p>}
+
+          {scenariosError && (
+            <div className="controls-error" role="alert">
+              <TriangleAlert size={13} />
+              <span>
+                <strong>{scenarios.length > 0 ? "Could not refresh scenario presets." : "Scenario presets unavailable."}</strong>{" "}
+                {scenariosError}
+              </span>
+            </div>
+          )}
+          {runError && (
+            <div className="controls-error" role="alert">
+              <TriangleAlert size={13} />
+              <span><strong>Scenario run failed.</strong> {runError}</span>
+            </div>
+          )}
+          {seedError && (
+            <div className="controls-error" role="alert">
+              <TriangleAlert size={13} />
+              <span><strong>Sample traffic failed.</strong> {seedError}</span>
+            </div>
+          )}
+          {seedResult && (
+            <div className="scenario-note" role="status">
+              <CheckCircle2 size={13} />
+              <span>
+                Added {pluralize(seedResult.traceIds.length, "sample trace")}; baseline settings are active again.
+              </span>
+              <Link to="/traces" className="text-link">
+                View traces <ArrowUpRight size={12} />
+              </Link>
+            </div>
+          )}
+
+          {scenarioRun && <ScenarioResults run={scenarioRun} />}
+        </div>
+      </section>
+
       <div className="overview-grid lower">
         <section className="panel traces-panel">
           <div className="panel-header">
@@ -254,7 +422,17 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
             </Link>
           </div>
           {traces.length === 0 ? (
-            <EmptyState title="No recent traces" />
+            <EmptyState
+              title="No recent traces"
+              message="Jaeger has not received any traces yet. Generate sample traffic to populate the dashboard."
+              icon={<Sparkles size={20} />}
+              action={
+                <button className="secondary-button" onClick={() => void seedTraffic()} disabled={demoBusy}>
+                  {seeding ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}
+                  {seeding ? "Generating sample traffic…" : "Generate sample traffic"}
+                </button>
+              }
+            />
           ) : (
             <TraceTable traces={traces.slice(0, 8)} />
           )}
@@ -363,6 +541,69 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
           </div>
         </section>
       </div>
+    </div>
+  );
+}
+
+function ScenarioResults({ run }: { run: ScenarioRun }) {
+  const baselineId = run.baseline.traceId || "";
+  const faultId = run.fault.traceId || "";
+
+  return (
+    <div className="scenario-results">
+      <ScenarioOutcome label="Baseline" result={run.baseline} />
+      <ScenarioOutcome label="Fault" result={run.fault} />
+      <div className="scenario-compare">
+        <span className="scenario-muted">Last run · {run.scenario.name}</span>
+        {baselineId && faultId ? (
+          <Link
+            className="text-link"
+            to={`/compare?left=${encodeURIComponent(baselineId)}&right=${encodeURIComponent(faultId)}`}
+          >
+            <GitCompareArrows size={13} /> Compare baseline and fault
+          </Link>
+        ) : (
+          <span className="scenario-muted">Both trace IDs are needed to compare this run.</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ScenarioOutcome({ label, result }: { label: string; result: CheckoutResult }) {
+  const failed = Boolean(result.error) || result.success === false;
+  const succeeded = result.success === true && !failed;
+  const tone = failed ? "error" : succeeded ? "success" : "neutral";
+  const statusLabel = failed ? "Failed" : succeeded ? "Succeeded" : "Unknown";
+
+  return (
+    <div className={`scenario-result ${tone}`}>
+      <div className="scenario-result-head">
+        <strong>{label}</strong>
+        <span className={`status-pill ${tone === "success" ? "ok" : tone === "error" ? "error" : "neutral"}`}>
+          {statusLabel}
+        </span>
+      </div>
+      {result.traceId ? (
+        <Link
+          className="scenario-trace-link"
+          to={`/traces/${result.traceId}`}
+          title={result.traceId}
+          aria-label={`Open trace ${result.traceId}`}
+        >
+          <span className="mono scenario-trace-id">{result.traceId}</span>
+          <ArrowUpRight size={12} />
+        </Link>
+      ) : (
+        <span className="scenario-muted">No trace ID returned.</span>
+      )}
+      {(result.gatewayStatusCode != null || result.message || result.error) && (
+        <div className="scenario-result-meta">
+          {result.gatewayStatusCode != null && <span>HTTP {result.gatewayStatusCode}</span>}
+          {result.message && <span>{result.message}</span>}
+          {result.error && <span>{result.error}</span>}
+        </div>
+      )}
     </div>
   );
 }

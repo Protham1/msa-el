@@ -4,6 +4,7 @@ import { Activity, GitFork, ListTree, RefreshCw } from "lucide-react";
 import OverviewPage from "./pages/OverviewPage";
 import TracesPage from "./pages/TracesPage";
 import TraceDetailPage from "./pages/TraceDetailPage";
+import ComparePage from "./pages/ComparePage";
 import ServiceMapPage from "./pages/ServiceMapPage";
 import NotFoundPage from "./pages/NotFoundPage";
 
@@ -21,6 +22,10 @@ const PAGE_META: Record<string, { title: string; subtitle: string }> = {
   "/traces": {
     title: "Trace explorer",
     subtitle: "Search and inspect recent distributed traces.",
+  },
+  "/compare": {
+    title: "Compare runs",
+    subtitle: "Compare two traces side by side.",
   },
 };
 
@@ -122,6 +127,7 @@ function App() {
             <Route path="/services" element={<ServiceMapPage refreshKey={refreshKey} onDataStatus={setDataStatus} />} />
             <Route path="/traces" element={<TracesPage refreshKey={refreshKey} onDataStatus={setDataStatus} />} />
             <Route path="/traces/:traceId" element={<TraceDetailPage refreshKey={refreshKey} onDataStatus={setDataStatus} />} />
+            <Route path="/compare" element={<ComparePage refreshKey={refreshKey} onDataStatus={setDataStatus} />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </div>

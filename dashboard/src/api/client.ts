@@ -1,4 +1,15 @@
-import type { CheckoutResult, DemoConfig, DependencyEdge, Overview, ServiceNode, TraceDetail, TraceSummary } from "../types/tracing";
+import type {
+  CheckoutResult,
+  DemoConfig,
+  DependencyEdge,
+  Overview,
+  Scenario,
+  ScenarioRun,
+  SeedResult,
+  ServiceNode,
+  TraceDetail,
+  TraceSummary,
+} from "../types/tracing";
 
 // Production is served by nginx, which proxies /api/ to traceflow-api on the
 // same origin (empty prefix). Only the Vite dev server calls the API directly.
@@ -48,6 +59,13 @@ export const api = {
     edges: DependencyEdge[];
   }>("/api/dependencies"),
   checkout: () => request<CheckoutResult>("/api/demo/checkout", { method: "POST" }),
+  scenarios: () => request<Scenario[]>("/api/demo/scenarios"),
+  runScenario: (id: string) => request<ScenarioRun>(`/api/demo/scenarios/${encodeURIComponent(id)}/run`, {
+    method: "POST",
+  }),
+  seed: (count = 5) => request<SeedResult>(`/api/demo/seed?count=${encodeURIComponent(String(count))}`, {
+    method: "POST",
+  }),
   getConfig: () => request<DemoConfig>("/api/demo/config"),
   updateConfig: (config: DemoConfig) => request<DemoConfig>("/api/demo/config", {
     method: "PUT",
