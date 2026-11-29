@@ -7,6 +7,7 @@ import {
   CircleAlert,
   Clock3,
   Copy,
+  Info,
   Layers,
   LoaderCircle,
   Network,
@@ -17,6 +18,7 @@ import { api, ApiError } from "../api/client";
 import type { DemoConfig, Span, TraceDetail } from "../types/tracing";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
 import { computeBottleneck } from "../lib/bottleneck";
+import { computeFindings, type Finding } from "../lib/findings";
 import {
   absoluteTime,
   displayServiceName,
@@ -159,6 +161,7 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
   const services = new Set(spans.map((span) => span.serviceName));
   const errorSpan = spans.find((span) => span.status === "error");
   const bottleneck = computeBottleneck(spans, trace.durationMs);
+  const findings = computeFindings(trace, bottleneck);
   const configuredDelay = bottleneck ? configuredDelayFor(bottleneck.span.serviceName, config) : null;
   const colors = serviceColors(services);
   const traceStart = spans.length ? Math.min(...spans.map(startNano)) : 0;
@@ -243,6 +246,29 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
       ) : (
         <section className="bottleneck-banner unavailable">
           <span>Not enough span data to identify a bottleneck.</span>
+        </section>
+      )}
+
+      {findings.length > 0 && (
+        <section className="panel findings-panel" aria-labelledby="findings-heading">
+          <div className="panel-header">
+            <div>
+              <h2 id="findings-heading">Findings</h2>
+              <p>Deterministic read of span timing and parentage.</p>
+            </div>
+            <span className="findings-count">{pluralize(findings.length, "finding")}</span>
+          </div>
+          <ul className="findings-list">
+            {findings.map((finding) => (
+              <li className={`finding ${finding.tone}`} key={finding.id}>
+                <span className="finding-marker" aria-hidden="true">{findingIcon(finding.tone)}</span>
+                <div className="finding-copy">
+                  <h3>{finding.title}</h3>
+                  <p>{finding.detail}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
@@ -453,6 +479,12 @@ function DetailMetric({ label, value, icon, error }: { label: string; value: str
       <strong>{value}</strong>
     </div>
   );
+}
+
+function findingIcon(tone: Finding["tone"]) {
+  if (tone === "error") return <CircleAlert size={14} />;
+  if (tone === "warning") return <TriangleAlert size={14} />;
+  return <Info size={14} />;
 }
 
 function startNano(span: Span) {

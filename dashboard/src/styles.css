@@ -888,6 +888,45 @@ a.secondary-button { text-decoration: none; }
 .bottleneck-duration span { display: block; margin-top: 3px; color: var(--faint); font-size: 10px; }
 .bottleneck-banner.unavailable { display: flex; align-items: center; justify-content: center; min-height: 52px; border-color: var(--border); background: var(--surface); color: var(--muted); font-size: 11.5px; }
 
+.findings-panel { margin-bottom: 12px; overflow: hidden; }
+.findings-count { flex: 0 0 auto; color: var(--faint); font-size: 10.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.findings-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 14px 16px 16px;
+  list-style: none;
+}
+.finding {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+.finding.error { border-color: rgba(242, 122, 133, 0.22); background: rgba(242, 122, 133, 0.05); }
+.finding.warning { border-color: rgba(240, 198, 116, 0.2); background: rgba(240, 198, 116, 0.045); }
+.findings-list > .finding:only-child { grid-column: 1 / -1; }
+.finding-marker {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--surface-3);
+  color: var(--faint);
+}
+.finding.error .finding-marker { background: rgba(242, 122, 133, 0.12); color: var(--red); }
+.finding.warning .finding-marker { background: rgba(240, 198, 116, 0.12); color: var(--amber); }
+.finding.info .finding-marker { background: rgba(92, 200, 232, 0.1); color: var(--accent); }
+.finding-copy { min-width: 0; }
+.finding-copy h3 { color: var(--text); font-size: 11.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.finding-copy p { margin-top: 3px; color: var(--muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+
 .detail-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.7fr) minmax(300px, 0.55fr);
@@ -1404,6 +1443,7 @@ a.secondary-button { text-decoration: none; }
   .bottleneck-banner { grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 12px 14px; }
   .bottleneck-duration { grid-column: 2; text-align: left; display: flex; align-items: baseline; gap: 8px; }
   .bottleneck-duration span { margin-top: 0; }
+  .findings-list { grid-template-columns: 1fr; padding: 12px 14px 14px; }
   .waterfall-axis,
   .waterfall-row { grid-template-columns: 140px minmax(0, 1fr) 60px; gap: 8px; padding-inline: 12px; }
   .waterfall-legend { display: none; }
@@ -1447,6 +1487,9 @@ a.secondary-button { text-decoration: none; }
   .tree-main { grid-template-columns: 8px minmax(0, 1fr); }
   .tree-main b { display: none; }
   .bottleneck-copy p { display: none; }
+  .findings-list { gap: 8px; padding: 10px 12px 12px; }
+  .finding { padding: 10px 11px; }
+  .finding-copy h3 { font-size: 11px; }
   .trace-id-full { max-width: 130px; }
   .topbar-actions { gap: 7px; }
 }
