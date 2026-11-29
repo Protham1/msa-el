@@ -219,6 +219,20 @@ func TestDependenciesUsesTelemetryAndKeepsCanonicalNodes(t *testing.T) {
 	if gateway.Status != probe.StatusHealthy {
 		t.Errorf("gateway status = %q, want healthy", gateway.Status)
 	}
+	if gateway.AverageLatencyMs == nil || *gateway.AverageLatencyMs != 120 {
+		t.Errorf("gateway average latency = %v, want 120", gateway.AverageLatencyMs)
+	}
+	if gateway.RequestCount == nil || *gateway.RequestCount != 1 {
+		t.Errorf("gateway request count = %v, want 1", gateway.RequestCount)
+	}
+	auth, _ := nodeByID(dependencies.Nodes, "auth-service")
+	if auth.AverageLatencyMs == nil || *auth.AverageLatencyMs != 100 {
+		t.Errorf("auth-service average latency = %v, want 100", auth.AverageLatencyMs)
+	}
+	payment, _ := nodeByID(dependencies.Nodes, "payment-service")
+	if payment.AverageLatencyMs != nil || payment.RequestCount != nil {
+		t.Errorf("payment-service metrics = %v/%v, want nil when absent from the sample", payment.AverageLatencyMs, payment.RequestCount)
+	}
 }
 
 func TestMergeObservedNodesAppendsUnknownServices(t *testing.T) {
