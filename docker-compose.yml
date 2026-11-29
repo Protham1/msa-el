@@ -9,11 +9,30 @@
 name: traceflow
 
 services:
+  # One-shot preparation of the Badger volume. Jaeger runs as 10001:10001, so
+  # the mount point and its key/value directories must be writable by that UID.
+  jaeger-data-init:
+    image: alpine:3.22
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - mkdir -p /badger/keys /badger/values && chown -R 10001:10001 /badger
+    volumes:
+      - jaeger-data:/badger
+
   jaeger:
     image: jaegertracing/jaeger:2.23.0
+    command: ["--config", "/etc/jaeger/config.yaml"]
     ports:
       - "16686:16686"
       - "4318:4318"
+    volumes:
+      - ./infra/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+      - jaeger-data:/badger
+    depends_on:
+      jaeger-data-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:16686/"]
       interval: 10s
@@ -188,3 +207,7 @@ services:
     depends_on:
       traceflow-api:
         condition: service_healthy
+
+volumes:
+  # Persistent Badger keys/values for Jaeger. Removed by `docker compose down -v`.
+  jaeger-data:
