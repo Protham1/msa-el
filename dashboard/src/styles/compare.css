@@ -1,0 +1,210 @@
+/* Compare page additions. Dark theme only: surfaces, borders, and tones come
+   from styles.css so the page keeps the existing visual language. */
+
+.compare-heading-actions .secondary-button { margin-top: 0; }
+
+/* Fill helper under the empty-state form hint. */
+
+.compare-form-panel .compare-form-hint { padding-bottom: 8px; }
+.compare-fill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 0 20px 18px;
+}
+.compare-fill-row .compare-fill-button {
+  margin-top: 0;
+  white-space: nowrap;
+}
+.compare-fill-button svg { flex: 0 0 auto; }
+.compare-fill-note {
+  max-width: 560px;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.compare-fill-note.is-error { color: #f6a1a8; }
+
+/* Trace ID plus its copy affordance. */
+
+.compare-id-row {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.compare-id-row .compare-trace-id {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.compare-copy {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.compare-copy:hover {
+  color: var(--accent-strong);
+  border-color: rgba(92, 200, 232, 0.3);
+  background: var(--accent-soft);
+}
+.compare-copy.is-copied {
+  color: var(--green);
+  border-color: rgba(79, 209, 161, 0.25);
+  background: rgba(79, 209, 161, 0.08);
+}
+
+/* Extra summary deltas. */
+
+.compare-delta-item {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.compare-delta-item + .compare-delta-item { margin-top: 8px; }
+.compare-delta-text {
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.compare-delta-text.is-worse { color: var(--red); }
+.compare-delta-text.is-better { color: var(--green); }
+.compare-delta-text.is-moved { color: var(--violet); }
+.compare-delta-text.is-same { color: var(--muted); }
+
+/* What changed: a ruled, deterministic findings list. */
+
+.compare-findings-panel { overflow: hidden; }
+.compare-findings-count {
+  color: var(--faint);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.compare-findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.compare-finding {
+  display: grid;
+  grid-template-columns: 3px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+}
+.compare-finding:first-child { border-top: 0; }
+.compare-finding-mark {
+  width: 3px;
+  min-height: 28px;
+  align-self: stretch;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+.compare-finding.is-better .compare-finding-mark { background: var(--green); }
+.compare-finding.is-worse .compare-finding-mark { background: var(--red); }
+.compare-finding.is-moved .compare-finding-mark { background: var(--violet); }
+.compare-finding.is-same .compare-finding-mark { background: var(--border-strong); }
+.compare-finding-body { min-width: 0; }
+.compare-finding-body h3 {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.compare-finding-body p {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.compare-finding-tone {
+  min-width: 52px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.compare-finding.is-better .compare-finding-tone {
+  color: #7de2bd;
+  border-color: rgba(79, 209, 161, 0.18);
+  background: rgba(79, 209, 161, 0.08);
+}
+.compare-finding.is-worse .compare-finding-tone {
+  color: #f6a1a8;
+  border-color: rgba(242, 122, 133, 0.18);
+  background: rgba(242, 122, 133, 0.08);
+}
+.compare-finding.is-moved .compare-finding-tone {
+  color: var(--violet);
+  border-color: rgba(167, 139, 250, 0.2);
+  background: rgba(167, 139, 250, 0.08);
+}
+.compare-finding.is-same .compare-finding-tone { color: var(--muted); }
+
+@media (max-width: 900px) {
+  .compare-summary { grid-template-columns: minmax(0, 1fr); }
+  .compare-delta-column {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 6px 14px;
+    padding: 10px 12px;
+    text-align: left;
+  }
+  .compare-delta-item {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+  }
+  .compare-delta-item + .compare-delta-item { margin-top: 0; }
+}
+
+@media (max-width: 760px) {
+  .compare-form-panel .compare-form-hint { padding-bottom: 8px; }
+  .compare-fill-row {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0 16px 16px;
+  }
+  .compare-fill-button { justify-content: center; }
+  .compare-finding { gap: 10px; padding: 11px 16px; }
+  .compare-finding-body h3 { font-size: 11.5px; }
+}
+
+@media (max-width: 560px) {
+  .compare-finding { grid-template-columns: 3px minmax(0, 1fr); }
+  .compare-finding-tone {
+    grid-column: 2;
+    justify-self: start;
+    margin-top: 2px;
+  }
+}

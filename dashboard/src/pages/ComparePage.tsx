@@ -1,18 +1,30 @@
+import "../styles/compare.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Check,
+  Copy,
   GitCompareArrows,
+  History,
   LoaderCircle,
+  RotateCw,
   TriangleAlert,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
-import type { Span, TraceDetail } from "../types/tracing";
+import type { Span, TraceDetail, TraceSummary } from "../types/tracing";
 import { EmptyState, ErrorState, LoadingState } from "../components/States";
-import { computeBottleneck } from "../lib/bottleneck";
-import { displayServiceName, formatCount, formatMs, serviceColors } from "../lib/format";
+import { computeBottleneck, type Bottleneck } from "../lib/bottleneck";
+import {
+  displayServiceName,
+  formatCount,
+  formatMs,
+  pluralize,
+  serviceColors,
+  shortTraceId,
+} from "../lib/format";
 import { humanizeScenario, traceMeta } from "../lib/traceMeta";
 
 interface Props {
@@ -27,6 +39,9 @@ const REFRESH_DELAYS_MS = [1500, 3000, 5000];
 // A just-finished trace can be missing from Jaeger while the first batches are
 // still being exported, so retry "not found" briefly before failing.
 const NOT_FOUND_RETRY_DELAYS_MS = [400, 700, 1000, 1500];
+
+type Side = "Left" | "Right";
+type FindingTone = "better" | "worse" | "same" | "moved";
 
 interface TraceErrors {
   left?: string;
@@ -45,6 +60,19 @@ interface ServiceTiming {
   deltaMs: number | null;
 }
 
+interface TraceFactsData {
+  serviceCount: number;
+  errorCount: number;
+  bottleneck: Bottleneck | null;
+}
+
+interface ComparisonFinding {
+  id: string;
+  title: string;
+  detail: string;
+  tone: FindingTone;
+}
+
 export default function ComparePage({ refreshKey, onDataStatus }: Props) {
   const [searchParams, setSearchParams] = useSearchParams();
   const leftId = (searchParams.get("left") || "").trim();
@@ -60,10 +88,14 @@ export default function ComparePage({ refreshKey, onDataStatus }: Props) {
   const [reloadKey, setReloadKey] = useState(0);
   const [leftInput, setLeftInput] = useState(leftId);
   const [rightInput, setRightInput] = useState(rightId);
+  const [latestLoading, setLatestLoading] = useState(false);
+  const [latestMessage, setLatestMessage] = useState("");
+  const [latestError, setLatestError] = useState(false);
 
   const loadGeneration = useRef(0);
   const refreshTimers = useRef<number[]>([]);
   const scheduledRefreshFor = useRef("");
+  const latestRequest = useRef(0);
 
   useEffect(() => {
     setLeftInput(leftId);
@@ -165,6 +197,7 @@ export default function ComparePage({ refreshKey, onDataStatus }: Props) {
 
   useEffect(() => () => {
     loadGeneration.current += 1;
+    latestRequest.current += 1;
     clearRefreshTimers();
   }, []);
 
@@ -173,19 +206,84 @@ export default function ComparePage({ refreshKey, onDataStatus }: Props) {
     refreshTimers.current = [];
   }
 
+  function clearLatestNotice() {
+    latestRequest.current += 1;
+    setLatestLoading(false);
+    setLatestMessage("");
+    setLatestError(false);
+  }
+
+  function retryPair() {
+    clearLatestNotice();
+    setLoading(true);
+    setReloadKey((key) => key + 1);
+  }
+
+  function applyPair(
+    nextLeft: string,
+    nextRight: string,
+    options?: { preserveLatestNotice?: boolean },
+  ) {
+    const leftValue = nextLeft.trim();
+    const rightValue = nextRight.trim();
+    if (!leftValue || !rightValue) return;
+    // A manual pair change supersedes any in-flight "latest pair" lookup.
+    if (!options?.preserveLatestNotice) clearLatestNotice();
+    setLoading(true);
+    if (leftValue === leftId && rightValue === rightId) {
+      // Re-submitting the same pair still means "load it again".
+      setReloadKey((key) => key + 1);
+      return;
+    }
+    setSearchParams({ left: leftValue, right: rightValue });
+  }
+
   function submitPair(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const nextLeft = leftInput.trim();
-    const nextRight = rightInput.trim();
-    if (!nextLeft || !nextRight) return;
-    setLoading(true);
-    setSearchParams({ left: nextLeft, right: nextRight });
+    applyPair(leftInput, rightInput);
   }
 
   function swapSides() {
     if (!leftId || !rightId) return;
-    setLoading(true);
-    setSearchParams({ left: rightId, right: leftId });
+    applyPair(rightId, leftId);
+  }
+
+  async function useLatestPair() {
+    const request = ++latestRequest.current;
+    setLatestLoading(true);
+    setLatestError(false);
+    setLatestMessage("");
+    try {
+      const recent = await api.traces(new URLSearchParams({ limit: "20" }));
+      if (request !== latestRequest.current) return;
+      onDataStatus("live");
+      const pair = pickLatestPair(recent);
+      if (!pair) {
+        setLatestMessage("No recent traces yet. Run a checkout or seed traffic from the overview.");
+        return;
+      }
+      const [baseline, comparison] = pair;
+      const leftLabel = runDescriptor(baseline, "Left");
+      const rightLabel = runDescriptor(comparison, "Right");
+      const pairLabel =
+        baseline.scenario || baseline.phase || comparison.scenario || comparison.phase
+          ? `${leftLabel} → ${rightLabel}`
+          : "latest two traces";
+      const message =
+        `Selected ${pairLabel} · ` +
+        `${shortTraceId(baseline.traceId, 8)} / ${shortTraceId(comparison.traceId, 8)}`;
+      setLeftInput(baseline.traceId);
+      setRightInput(comparison.traceId);
+      applyPair(baseline.traceId, comparison.traceId, { preserveLatestNotice: true });
+      setLatestMessage(message);
+    } catch (err) {
+      if (request !== latestRequest.current) return;
+      setLatestError(true);
+      setLatestMessage(err instanceof Error ? err.message : "Could not load recent traces.");
+      onDataStatus("unavailable");
+    } finally {
+      if (request === latestRequest.current) setLatestLoading(false);
+    }
   }
 
   if (!hasPair) {
@@ -235,6 +333,27 @@ export default function ComparePage({ refreshKey, onDataStatus }: Props) {
           <p className="compare-form-hint">
             Tip: run a scenario from the overview to open a comparison with both IDs filled in.
           </p>
+          <div className="compare-fill-row">
+            <button
+              className="secondary-button compare-fill-button"
+              type="button"
+              onClick={() => { void useLatestPair(); }}
+              disabled={latestLoading}
+              aria-busy={latestLoading}
+            >
+              {latestLoading ? <LoaderCircle className="spin" size={13} /> : <History size={13} />}
+              {latestLoading ? "Finding latest pair…" : "Use latest two demo traces"}
+            </button>
+            {latestMessage && (
+              <span
+                className={`compare-fill-note${latestError ? " is-error" : ""}`}
+                role="status"
+                aria-live="polite"
+              >
+                {latestMessage}
+              </span>
+            )}
+          </div>
         </section>
       </div>
     );
@@ -256,10 +375,12 @@ export default function ComparePage({ refreshKey, onDataStatus }: Props) {
         <ErrorState
           title={fatalError.title}
           message={fatalError.message}
-          retry={() => setReloadKey((key) => key + 1)}
+          retry={retryPair}
           action={
             <>
-              <Link className="secondary-button" to="/compare">Change trace IDs</Link>
+              <Link className="secondary-button" to="/compare" onClick={clearLatestNotice}>
+                Change trace IDs
+              </Link>
               <Link className="secondary-button" to="/">Back to overview</Link>
             </>
           }
@@ -279,16 +400,18 @@ export default function ComparePage({ refreshKey, onDataStatus }: Props) {
 
   return (
     <div className="compare-page">
-      <CompareHeader collecting={collecting} onSwap={swapSides} />
-      <CompareSummary left={left} right={right} errors={traceErrors} />
+      <CompareHeader collecting={collecting} onSwap={swapSides} onReload={retryPair} />
+      <CompareSummary left={left} right={right} errors={traceErrors} onRetry={retryPair} />
+      {left && right && <WhatChanged left={left} right={right} />}
       <ServiceTimingPanel left={left} right={right} />
     </div>
   );
 }
 
-function CompareHeader({ collecting = false, onSwap }: {
+function CompareHeader({ collecting = false, onSwap, onReload }: {
   collecting?: boolean;
   onSwap?: () => void;
+  onReload?: () => void;
 }) {
   return (
     <div className="trace-heading compare-heading">
@@ -303,6 +426,11 @@ function CompareHeader({ collecting = false, onSwap }: {
             <LoaderCircle className="spin" size={11} /> Collecting spans…
           </span>
         )}
+        {onReload && (
+          <button className="secondary-button compare-reload" type="button" onClick={onReload}>
+            <RotateCw size={13} /> Reload pair
+          </button>
+        )}
         {onSwap && (
           <button className="secondary-button compare-swap" type="button" onClick={onSwap}>
             <ArrowLeftRight size={14} /> Swap
@@ -313,13 +441,18 @@ function CompareHeader({ collecting = false, onSwap }: {
   );
 }
 
-function CompareSummary({ left, right, errors }: {
+function CompareSummary({ left, right, errors, onRetry }: {
   left: TraceDetail | null;
   right: TraceDetail | null;
   errors: TraceErrors;
+  onRetry: () => void;
 }) {
   const durationDelta = left && right ? right.durationMs - left.durationMs : null;
   const spanDelta = left && right ? right.spans.length - left.spans.length : null;
+  const leftFacts = readTraceFacts(left);
+  const rightFacts = readTraceFacts(right);
+  const errorChange = describeErrorChange(leftFacts, rightFacts);
+  const bottleneckShift = describeBottleneckShift(leftFacts, rightFacts);
 
   return (
     <section className="panel compare-summary-panel" aria-labelledby="compare-summary-heading">
@@ -331,23 +464,46 @@ function CompareSummary({ left, right, errors }: {
         <span className="compare-legend">Δ right − left</span>
       </div>
       <div className="compare-summary">
-        <TraceSide side="Left" trace={left} error={errors.left} />
+        <TraceSide side="Left" trace={left} error={errors.left} onRetry={onRetry} />
         <div className="compare-delta-column">
-          <span className="compare-delta-label">Δ duration</span>
-          <strong className={`compare-delta ${deltaTone(durationDelta)}`}>{formatSignedMs(durationDelta)}</strong>
-          <span className="compare-delta-label">Δ spans</span>
-          <strong className="compare-delta">{formatSignedCount(spanDelta)}</strong>
+          <div className="compare-delta-item">
+            <span className="compare-delta-label">Δ duration</span>
+            <strong className={`compare-delta ${deltaTone(durationDelta)}`}>{formatSignedMs(durationDelta)}</strong>
+          </div>
+          <div className="compare-delta-item">
+            <span className="compare-delta-label">Δ spans</span>
+            <strong className="compare-delta">{formatSignedCount(spanDelta)}</strong>
+          </div>
+          <div className="compare-delta-item">
+            <span className="compare-delta-label">Errors</span>
+            <strong
+              className={`compare-delta-text is-${errorChange.tone}`}
+              title={errorChange.detail}
+            >
+              {errorChange.value}
+            </strong>
+          </div>
+          <div className="compare-delta-item">
+            <span className="compare-delta-label">Bottleneck</span>
+            <strong
+              className={`compare-delta-text is-${bottleneckShift.tone}`}
+              title={bottleneckShift.detail}
+            >
+              {bottleneckShift.value}
+            </strong>
+          </div>
         </div>
-        <TraceSide side="Right" trace={right} error={errors.right} />
+        <TraceSide side="Right" trace={right} error={errors.right} onRetry={onRetry} />
       </div>
     </section>
   );
 }
 
-function TraceSide({ side, trace, error }: {
-  side: "Left" | "Right";
+function TraceSide({ side, trace, error, onRetry }: {
+  side: Side;
   trace: TraceDetail | null;
   error?: string;
+  onRetry: () => void;
 }) {
   const label = sideLabel(side, trace);
 
@@ -363,9 +519,12 @@ function TraceSide({ side, trace, error }: {
       </div>
       {trace ? (
         <>
-          <Link className="compare-trace-id mono" to={`/traces/${trace.traceId}`} title={trace.traceId}>
-            {trace.traceId}
-          </Link>
+          <div className="compare-id-row">
+            <Link className="compare-trace-id mono" to={`/traces/${trace.traceId}`} title={trace.traceId}>
+              {trace.traceId}
+            </Link>
+            <CopyTraceButton value={trace.traceId} />
+          </div>
           <TraceFacts trace={trace} />
         </>
       ) : (
@@ -373,6 +532,11 @@ function TraceSide({ side, trace, error }: {
           title={`${side} trace unavailable`}
           message={error || "This trace could not be loaded."}
           icon={<TriangleAlert size={20} />}
+          action={
+            <button className="secondary-button" type="button" onClick={onRetry}>
+              <RotateCw size={13} /> Retry
+            </button>
+          }
         />
       )}
     </article>
@@ -381,7 +545,7 @@ function TraceSide({ side, trace, error }: {
 
 // Scenario runs tag the baseline/fault phase, which is what makes the two
 // sides meaningful. Fall back to the scenario id, then to the plain side name.
-function sideLabel(side: "Left" | "Right", trace: TraceDetail | null): string {
+function sideLabel(side: Side, trace: TraceDetail | null): string {
   const prefix = side.toUpperCase();
   if (!trace) return prefix;
   const { scenario, phase } = traceMeta(trace);
@@ -433,6 +597,34 @@ function TraceFacts({ trace }: { trace: TraceDetail }) {
         )}
       </div>
     </>
+  );
+}
+
+function WhatChanged({ left, right }: { left: TraceDetail; right: TraceDetail }) {
+  const findings = buildComparisonFindings(left, right);
+
+  return (
+    <section className="panel compare-findings-panel" aria-labelledby="compare-findings-heading">
+      <div className="panel-header">
+        <div>
+          <h2 id="compare-findings-heading">What changed</h2>
+          <p>Deterministic read of the two runs, measured right minus left.</p>
+        </div>
+        <span className="compare-findings-count">{pluralize(findings.length, "finding")}</span>
+      </div>
+      <ul className="compare-findings">
+        {findings.map((finding) => (
+          <li className={`compare-finding is-${finding.tone}`} key={finding.id}>
+            <span className="compare-finding-mark" aria-hidden="true" />
+            <div className="compare-finding-body">
+              <h3>{finding.title}</h3>
+              <p>{finding.detail}</p>
+            </div>
+            <span className="compare-finding-tone">{findingToneLabel(finding.tone)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -488,6 +680,294 @@ function ServiceTimingPanel({ left, right }: {
   );
 }
 
+function readTraceFacts(trace: TraceDetail | null): TraceFactsData | null {
+  if (!trace) return null;
+  const services = new Set(trace.spans.map((span) => span.serviceName));
+  const errorCount = trace.spans.filter((span) => span.status === "error").length;
+  return {
+    serviceCount: services.size,
+    errorCount,
+    bottleneck: computeBottleneck(trace.spans, trace.durationMs),
+  };
+}
+
+function describeErrorChange(left: TraceFactsData | null, right: TraceFactsData | null): {
+  value: string;
+  detail: string;
+  tone: FindingTone;
+} {
+  if (!left || !right) {
+    return { value: "—", detail: "Both traces are needed for a comparison.", tone: "same" };
+  }
+  const errorDelta = right.errorCount - left.errorCount;
+  const detail = `${pluralize(left.errorCount, "error span")} on the left, ${pluralize(right.errorCount, "error span")} on the right.`;
+
+  if (left.errorCount === 0 && right.errorCount === 0) {
+    return { value: "None → None", detail: "No error spans on either side.", tone: "same" };
+  }
+  if (errorDelta > 0) {
+    return {
+      value: left.errorCount === 0 ? "None → Error" : "Error → Error",
+      detail,
+      tone: "worse",
+    };
+  }
+  if (errorDelta < 0) {
+    return {
+      value: right.errorCount === 0 ? "Error → None" : "Error → Error",
+      detail,
+      tone: "better",
+    };
+  }
+  return { value: "Error → Error", detail, tone: "same" };
+}
+
+function describeBottleneckShift(left: TraceFactsData | null, right: TraceFactsData | null): {
+  value: string;
+  detail: string;
+  tone: FindingTone;
+} {
+  if (!left || !right) {
+    return { value: "—", detail: "Both traces are needed for a comparison.", tone: "same" };
+  }
+  const leftBottleneck = left.bottleneck;
+  const rightBottleneck = right.bottleneck;
+
+  if (!leftBottleneck && !rightBottleneck) {
+    return { value: "None → None", detail: "Neither trace has a measured bottleneck.", tone: "same" };
+  }
+  if (!leftBottleneck && rightBottleneck) {
+    return {
+      value: "New on right",
+      detail: `${displayServiceName(rightBottleneck.span.serviceName)} · ${rightBottleneck.span.operationName}`,
+      tone: "moved",
+    };
+  }
+  if (leftBottleneck && !rightBottleneck) {
+    return {
+      value: "Only on left",
+      detail: `${displayServiceName(leftBottleneck.span.serviceName)} · ${leftBottleneck.span.operationName}`,
+      tone: "moved",
+    };
+  }
+  if (!leftBottleneck || !rightBottleneck) {
+    return { value: "—", detail: "Bottleneck data is incomplete.", tone: "same" };
+  }
+
+  const sameSpan =
+    leftBottleneck.span.serviceName === rightBottleneck.span.serviceName &&
+    leftBottleneck.span.operationName === rightBottleneck.span.operationName;
+  if (sameSpan) {
+    return {
+      value: "Held",
+      detail: `${displayServiceName(leftBottleneck.span.serviceName)} · ${leftBottleneck.span.operationName} · ` +
+        `${formatMs(leftBottleneck.selfTimeMs)} → ${formatMs(rightBottleneck.selfTimeMs)} ms`,
+      tone: "same",
+    };
+  }
+
+  const sameService =
+    leftBottleneck.span.serviceName === rightBottleneck.span.serviceName;
+  return {
+    value: sameService
+      ? "Operation changed"
+      : `${displayServiceName(leftBottleneck.span.serviceName)} → ${displayServiceName(rightBottleneck.span.serviceName)}`,
+    detail: `${leftBottleneck.span.operationName} → ${rightBottleneck.span.operationName}`,
+    tone: "moved",
+  };
+}
+
+function buildComparisonFindings(left: TraceDetail, right: TraceDetail): ComparisonFinding[] {
+  const findings: ComparisonFinding[] = [];
+  const rightName = runDescriptor(right, "Right");
+  const leftFacts = readTraceFacts(left);
+  const rightFacts = readTraceFacts(right);
+  const leftErrors = leftFacts?.errorCount ?? 0;
+  const rightErrors = rightFacts?.errorCount ?? 0;
+
+  // Duration.
+  const durationDelta = right.durationMs - left.durationMs;
+  if (Number.isFinite(durationDelta) && Number.isFinite(left.durationMs) && Number.isFinite(right.durationMs)) {
+    if (durationDelta === 0) {
+      findings.push({
+        id: "duration",
+        tone: "same",
+        title: "Durations match",
+        detail: `Both runs completed in ${formatMs(left.durationMs)} ms.`,
+      });
+    } else {
+      const slower = durationDelta > 0;
+      const percent = left.durationMs > 0
+        ? ` (${formatSignedPercent((durationDelta / left.durationMs) * 100)})`
+        : "";
+      findings.push({
+        id: "duration",
+        tone: slower ? "worse" : "better",
+        title: `${rightName} is ${formatMs(Math.abs(durationDelta))} ms ${slower ? "slower" : "faster"}`,
+        detail: `${formatMs(left.durationMs)} ms → ${formatMs(right.durationMs)} ms${percent}, ` +
+          "measured right minus left.",
+      });
+    }
+  } else {
+    findings.push({
+      id: "duration",
+      tone: "same",
+      title: "Duration unavailable on one side",
+      detail: "Both trace durations are needed to measure the change.",
+    });
+  }
+
+  // Errors.
+  if (leftErrors === 0 && rightErrors === 0) {
+    findings.push({
+      id: "errors",
+      tone: "same",
+      title: "No error spans in either run",
+      detail: "Both traces completed without an error status.",
+    });
+  } else if (rightErrors !== leftErrors) {
+    const gained = rightErrors > leftErrors;
+    findings.push({
+      id: "errors",
+      tone: gained ? "worse" : "better",
+      title: gained
+        ? `${rightName} gained ${pluralize(rightErrors - leftErrors, "error span")}`
+        : `${rightName} shed ${pluralize(leftErrors - rightErrors, "error span")}`,
+      detail: `${pluralize(leftErrors, "error span")} on the left, ` +
+        `${pluralize(rightErrors, "error span")} on the right.` +
+        errorOriginSentence(gained ? right : left),
+    });
+  } else {
+    findings.push({
+      id: "errors",
+      tone: "same",
+      title: `Both runs report ${pluralize(rightErrors, "error span")}`,
+      detail: `${pluralize(leftErrors, "error span")} on the left, ` +
+        `${pluralize(rightErrors, "error span")} on the right.` +
+        errorOriginSentence(left),
+    });
+  }
+
+  // Bottleneck self-time and movement.
+  const leftBottleneck = leftFacts?.bottleneck ?? null;
+  const rightBottleneck = rightFacts?.bottleneck ?? null;
+  if (!leftBottleneck && !rightBottleneck) {
+    findings.push({
+      id: "bottleneck",
+      tone: "same",
+      title: "No measured bottleneck on either run",
+      detail: "Neither trace has enough span timing to separate self time from child time.",
+    });
+  } else if (!leftBottleneck || !rightBottleneck) {
+    const present = rightBottleneck ? rightBottleneck : leftBottleneck;
+    const side = rightBottleneck ? "right" : "left";
+    if (present) {
+      findings.push({
+        id: "bottleneck",
+        tone: "moved",
+        title: `Bottleneck measured only on the ${side}`,
+        detail: `${displayServiceName(present.span.serviceName)} · ${present.span.operationName} ` +
+          `holds ${formatMs(present.selfTimeMs)} ms of self time.`,
+      });
+    }
+  } else {
+    const sameSpan =
+      leftBottleneck.span.serviceName === rightBottleneck.span.serviceName &&
+      leftBottleneck.span.operationName === rightBottleneck.span.operationName;
+    const selfDelta = rightBottleneck.selfTimeMs - leftBottleneck.selfTimeMs;
+
+    if (sameSpan) {
+      findings.push({
+        id: "bottleneck",
+        tone: selfDelta > 0 ? "worse" : selfDelta < 0 ? "better" : "same",
+        title: selfDelta === 0
+          ? `Bottleneck held at ${displayServiceName(leftBottleneck.span.serviceName)} · ${leftBottleneck.span.operationName}`
+          : `Bottleneck self time ${selfDelta > 0 ? "rose" : "fell"} ${formatMs(Math.abs(selfDelta))} ms`,
+        detail: `${displayServiceName(leftBottleneck.span.serviceName)} · ${leftBottleneck.span.operationName}: ` +
+          `${formatMs(leftBottleneck.selfTimeMs)} ms → ${formatMs(rightBottleneck.selfTimeMs)} ms ` +
+          `(${Math.round(leftBottleneck.percentOfTrace)}% → ${Math.round(rightBottleneck.percentOfTrace)}% of the trace).`,
+      });
+    } else {
+      findings.push({
+        id: "bottleneck",
+        tone: "moved",
+        title: leftBottleneck.span.serviceName === rightBottleneck.span.serviceName
+          ? "Bottleneck operation moved"
+          : `Bottleneck moved to ${displayServiceName(rightBottleneck.span.serviceName)}`,
+        detail: `${displayServiceName(leftBottleneck.span.serviceName)} · ${leftBottleneck.span.operationName} ` +
+          `(${formatMs(leftBottleneck.selfTimeMs)} ms) → ` +
+          `${displayServiceName(rightBottleneck.span.serviceName)} · ${rightBottleneck.span.operationName} ` +
+          `(${formatMs(rightBottleneck.selfTimeMs)} ms).`,
+      });
+    }
+  }
+
+  // Largest service inbound shift.
+  const timings = buildServiceTimings(left, right);
+  const shared = timings
+    .filter((timing) => timing.deltaMs != null && timing.leftMs != null && timing.rightMs != null)
+    .sort((a, b) => Math.abs(b.deltaMs ?? 0) - Math.abs(a.deltaMs ?? 0));
+  const largest = shared[0];
+  if (largest) {
+    const delta = largest.deltaMs ?? 0;
+    if (delta === 0) {
+      findings.push({
+        id: "service-timing",
+        tone: "same",
+        title: "Service inbound latency held",
+        detail: `Every shared service matched its left timing; ` +
+          `${displayServiceName(largest.name)} stayed at ${formatMs(largest.leftMs ?? 0)} ms.`,
+      });
+    } else {
+      findings.push({
+        id: "service-timing",
+        tone: delta > 0 ? "worse" : "better",
+        title: `${displayServiceName(largest.name)} inbound latency ${delta > 0 ? "rose" : "fell"} ${formatMs(Math.abs(delta))} ms`,
+        detail: `${formatMs(largest.leftMs ?? 0)} ms → ${formatMs(largest.rightMs ?? 0)} ms. ` +
+          "The earliest span per service is used as inbound latency.",
+      });
+    }
+  }
+
+  // Span and service footprint.
+  const leftServices = leftFacts?.serviceCount ?? 0;
+  const rightServices = rightFacts?.serviceCount ?? 0;
+  if (left.spans.length === right.spans.length && leftServices === rightServices) {
+    findings.push({
+      id: "footprint",
+      tone: "same",
+      title: "Span and service footprint unchanged",
+      detail: `Both runs contain ${pluralize(left.spans.length, "span")} across ` +
+        `${pluralize(leftServices, "service")}.`,
+    });
+  } else {
+    findings.push({
+      id: "footprint",
+      tone: "moved",
+      title: "Span footprint changed",
+      detail: `${pluralize(left.spans.length, "span")} → ${pluralize(right.spans.length, "span")}; ` +
+        `${pluralize(leftServices, "service")} → ${pluralize(rightServices, "service")}.`,
+    });
+  }
+
+  return findings;
+}
+
+function errorOriginSentence(trace: TraceDetail): string {
+  const errorSpan = trace.spans.find((span) => span.status === "error");
+  if (!errorSpan) return "";
+  return ` Error span: ${displayServiceName(errorSpan.serviceName)} · ${errorSpan.operationName}.`;
+}
+
+function findingToneLabel(tone: FindingTone): string {
+  switch (tone) {
+    case "worse": return "Worse";
+    case "better": return "Better";
+    case "moved": return "Moved";
+    default: return "Same";
+  }
+}
+
 function buildServiceTimings(left: TraceDetail | null, right: TraceDetail | null): ServiceTiming[] {
   const names = new Set<string>();
   left?.spans.forEach((span) => names.add(span.serviceName));
@@ -536,6 +1016,34 @@ function earliestServiceDuration(trace: TraceDetail | null, serviceName: string)
   return earliestSpan.durationMs;
 }
 
+function CopyTraceButton({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
+
+  async function copy() {
+    if (!(await copyText(value))) return;
+    setCopied(true);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+  }
+
+  return (
+    <button
+      className={`compare-copy${copied ? " is-copied" : ""}`}
+      type="button"
+      onClick={() => { void copy(); }}
+      title={copied ? "Copied" : "Copy trace ID"}
+      aria-label={copied ? "Trace ID copied" : "Copy trace ID"}
+    >
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+    </button>
+  );
+}
+
 function formatSignedMs(delta: number | null): string {
   if (delta == null || !Number.isFinite(delta)) return "—";
   if (delta === 0) return "0 ms";
@@ -546,6 +1054,12 @@ function formatSignedCount(delta: number | null): string {
   if (delta == null || !Number.isFinite(delta)) return "—";
   if (delta === 0) return "0";
   return `${delta > 0 ? "+" : "−"}${formatCount(Math.abs(delta))}`;
+}
+
+function formatSignedPercent(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  if (value === 0) return "0%";
+  return `${value > 0 ? "+" : "−"}${formatMs(Math.abs(value))}%`;
 }
 
 function deltaTone(delta: number | null) {
@@ -563,11 +1077,77 @@ function describeTraceError(reason: unknown): string {
   return reason instanceof Error ? reason.message : "Could not load this trace.";
 }
 
-function isRecentTrace(startTime: string | undefined): boolean {
-  if (!startTime) return false;
+function parseStartTime(value: string | undefined): number {
+  if (!value) return Number.NaN;
   // RFC3339Nano may carry 9 fractional digits; keep the 3 that Date.parse expects.
-  const startedAt = Date.parse(startTime.replace(/(\.\d{3})\d+/, "$1"));
+  return Date.parse(value.replace(/(\.\d{3})\d+/, "$1"));
+}
+
+function isRecentTrace(startTime: string | undefined): boolean {
+  const startedAt = parseStartTime(startTime);
   return Number.isFinite(startedAt) && Date.now() - startedAt <= RECENT_TRACE_WINDOW_MS;
+}
+
+// Prefer the latest baseline/fault pair; otherwise read the two newest traces
+// with the older one on the left so the delta points forward in time.
+function pickLatestPair(traces: TraceSummary[]): [TraceSummary, TraceSummary] | null {
+  const sorted = [...traces].sort((a, b) => {
+    const aTime = parseStartTime(a.startTime);
+    const bTime = parseStartTime(b.startTime);
+    if (!Number.isFinite(aTime) && !Number.isFinite(bTime)) return 0;
+    if (!Number.isFinite(aTime)) return 1;
+    if (!Number.isFinite(bTime)) return -1;
+    return bTime - aTime;
+  });
+  if (sorted.length < 2) return null;
+
+  const [newest, second] = sorted;
+  const baseline = [newest, second].find((trace) => trace.phase === "baseline");
+  const fault = [newest, second].find((trace) => trace.phase === "fault");
+  if (baseline && fault && baseline.scenario === fault.scenario) return [baseline, fault];
+  return [second, newest];
+}
+
+function runDescriptor(trace: TraceSummary | TraceDetail, side: Side): string {
+  const meta = "spans" in trace
+    ? traceMeta(trace)
+    : { scenario: trace.scenario || "", phase: trace.phase || "" };
+  return humanizeScenario(meta.phase || meta.scenario) || `${side} run`;
+}
+
+async function copyText(value: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Permission denied or an insecure context; try the legacy path below.
+    }
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.tabIndex = -1;
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, value.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+    // Restore keyboard focus after the temporary selection steals it.
+    previousFocus?.focus({ preventScroll: true });
+  }
 }
 
 async function fetchTraceWhenIndexed(traceId: string): Promise<TraceDetail> {
