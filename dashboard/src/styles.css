@@ -1764,6 +1764,10 @@ a.secondary-button { text-decoration: none; }
   .compare-legend { display: none; }
 }
 
+@media (max-width: 420px) {
+  .trace-toolbar select { flex: 1 1 120px; }
+}
+
 @media (max-width: 360px) {
   .metric-card { flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; }
   .metric-icon { width: 30px; height: 30px; }
