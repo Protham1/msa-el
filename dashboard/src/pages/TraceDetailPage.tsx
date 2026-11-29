@@ -343,7 +343,10 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
                 <i className={`status-dot ${selected.status === "error" ? "degraded" : selected.status === "ok" ? "healthy" : "neutral"}`} />
                 <div>
                   <strong>{selected.operationName}</strong>
-                  <small>{displayServiceName(selected.serviceName)} · {selected.serviceName}</small>
+                  <small>
+                    {displayServiceName(selected.serviceName)} · {selected.serviceName}
+                    {selected.kind ? ` · ${selected.kind} span` : ""}
+                  </small>
                 </div>
               </div>
 
@@ -357,6 +360,7 @@ export default function TraceDetailPage({ refreshKey, onDataStatus }: Props) {
                 <dl className="inspector-list">
                   <div><dt>Span ID</dt><dd className="mono">{selected.spanId}</dd></div>
                   <div><dt>Parent span</dt><dd className="mono">{selected.parentSpanId || "Root span"}</dd></div>
+                  <div><dt>Kind</dt><dd>{selected.kind ? selected.kind[0].toUpperCase() + selected.kind.slice(1) : "—"}</dd></div>
                   <div><dt>Status</dt><dd>{selected.status === "unset" ? "Unset" : selected.status === "error" ? "Error" : "OK"}</dd></div>
                   <div><dt>Duration</dt><dd>{formatLatency(selected.durationMs)}</dd></div>
                 </dl>

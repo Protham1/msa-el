@@ -18,6 +18,7 @@ export interface Span {
   parentSpanId?: string;
   serviceName: string;
   operationName: string;
+  kind?: "internal" | "server" | "client" | "producer" | "consumer" | "unspecified";
   startTimeUnixNano: string;
   durationMs: number;
   status: SpanStatus;
