@@ -545,7 +545,7 @@ func staticDependencyEdges() []models.DependencyEdge {
 	return []models.DependencyEdge{
 		{ID: "traceflow-api-gateway", Source: "traceflow-api", Target: "gateway"},
 		{ID: "gateway-auth-service", Source: "gateway", Target: "auth-service"},
-		{ID: "auth-service-order-service", Source: "auth-service", Target: "order-service"},
+		{ID: "gateway-order-service", Source: "gateway", Target: "order-service"},
 		{ID: "order-service-payment-service", Source: "order-service", Target: "payment-service"},
 		{ID: "order-service-inventory-service", Source: "order-service", Target: "inventory-service"},
 	}
@@ -805,8 +805,8 @@ func (a *API) putDemoConfig(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !oneOf(*input.Auth.DelayMs, 0, 100, 500, 1500) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "auth delay must be 0, 100, 500, or 1500 ms"})
+	if !oneOf(*input.Auth.DelayMs, 0, 100, 500, 1500, 3000) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "auth delay must be 0, 100, 500, 1500, or 3000 ms"})
 		return
 	}
 	if !oneOf(*input.Payment.DelayMs, 0, 500, 1500, 3000) {

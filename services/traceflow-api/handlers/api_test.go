@@ -1056,6 +1056,22 @@ func TestPutDemoConfigUpdatesAllSimulators(t *testing.T) {
 	}
 }
 
+func TestPutDemoConfigAcceptsThreeSecondAuthDelay(t *testing.T) {
+	harness := newDemoConfigHarness(t, 100, false, 0, false, 0)
+
+	recorder := putDemoConfig(t, harness.api, `{
+		"auth": {"delayMs": 3000, "failure": false},
+		"payment": {"delayMs": 0, "failure": false},
+		"inventory": {"delayMs": 0}
+	}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if authDelay, authFailure, _, _, _ := harness.snapshot(); authDelay != 3000 || authFailure {
+		t.Errorf("auth = %d/%t, want 3000/false", authDelay, authFailure)
+	}
+}
+
 func TestPutDemoConfigRejectsInvalidAuthDelay(t *testing.T) {
 	harness := newDemoConfigHarness(t, 100, false, 0, false, 0)
 
