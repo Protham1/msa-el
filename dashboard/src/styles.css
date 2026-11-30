@@ -444,6 +444,32 @@ h1, h2, h3, p { margin: 0; }
 .primary-button:hover { filter: brightness(1.06); }
 .primary-button:active { transform: translateY(1px); }
 .primary-button:disabled { opacity: 0.6; cursor: wait; transform: none; }
+.scenario-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.scenario-heading, .scenario-note { grid-column: 1 / -1; color: var(--muted); font-size: 10px; }
+.scenario-note { color: var(--faint); line-height: 1.45; }
+.scenario-button {
+  min-width: 0;
+  padding: 9px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.scenario-button:hover:not(:disabled) { border-color: rgba(92, 200, 232, 0.45); background: var(--surface-2); }
+.scenario-button.slow:hover:not(:disabled) { border-color: rgba(242, 198, 109, 0.55); }
+.scenario-button.failure { border-color: rgba(242, 122, 133, 0.2); }
+.scenario-button.failure:hover:not(:disabled) { border-color: rgba(242, 122, 133, 0.6); }
+.scenario-button:disabled { opacity: 0.55; cursor: wait; }
+.scenario-button strong, .scenario-button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scenario-button strong { font-size: 10px; font-weight: 600; }
+.scenario-button small { margin-top: 4px; color: var(--faint); font-size: 8.5px; }
 .checkout-result {
   display: grid;
   gap: 5px;

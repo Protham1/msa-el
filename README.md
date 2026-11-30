@@ -461,7 +461,7 @@ Before the API is running, the Overview, Traces, and Service Map screens show ex
 
 ### Dashboard screens
 
-- `/` — overview metrics, recent traces, checkout trigger, and simulator controls
+- `/` — overview metrics, recent traces, one-click baseline/slow-payment/failure scenarios, and simulator controls
 - `/services` — React Flow service topology and service detail panel
 - `/traces` — searchable trace table with service and status filters
 - `/traces/:traceId` — trace summary, waterfall, span hierarchy, span inspector, and measured bottleneck

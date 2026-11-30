@@ -30,6 +30,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   const [error, setError] = useState("");
   const [checkout, setCheckout] = useState<CheckoutResult | null>(null);
   const [running, setRunning] = useState(false);
+  const [runningScenario, setRunningScenario] = useState("");
   const [config, setConfig] = useState<DemoConfig>({
     payment: { delayMs: 0, failure: false },
     inventory: { delayMs: 0 },
@@ -71,6 +72,37 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
       setCheckout({ error: err instanceof Error ? err.message : "Checkout request failed" });
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function runScenario(name: string, next: DemoConfig) {
+    const previous = config;
+    let configured = false;
+    setRunning(true);
+    setRunningScenario(name);
+    setSaving(true);
+    setCheckout(null);
+    setConfigError("");
+    setSavedAt("");
+    try {
+      const saved = await api.updateConfig(next);
+      configured = true;
+      setConfig(saved);
+      setSavedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+      setSaving(false);
+      setCheckout(await api.checkout());
+      await load();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "The guided checkout failed.";
+      if (!configured) {
+        setConfig(previous);
+        setConfigError(message);
+      }
+      setCheckout({ error: message });
+    } finally {
+      setSaving(false);
+      setRunning(false);
+      setRunningScenario("");
     }
   }
 
@@ -213,10 +245,50 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               </p>
             </div>
             <div className="checkout-action">
-              <button className="primary-button" onClick={runCheckout} disabled={running}>
+              <button className="primary-button" onClick={runCheckout} disabled={running || saving}>
                 <Play size={15} fill="currentColor" />
                 {running ? "Running checkout…" : "Run checkout"}
               </button>
+              <div className="scenario-presets" role="group" aria-label="Guided checkout scenarios">
+                <span className="scenario-heading">Quick scenarios</span>
+                <button
+                  type="button"
+                  className="scenario-button"
+                  disabled={running || saving}
+                  onClick={() => void runScenario("Baseline", {
+                    payment: { delayMs: 0, failure: false },
+                    inventory: { delayMs: 0 },
+                  })}
+                >
+                  <strong>{runningScenario === "Baseline" ? "Running…" : "Baseline"}</strong>
+                  <small>Normal checkout</small>
+                </button>
+                <button
+                  type="button"
+                  className="scenario-button slow"
+                  disabled={running || saving}
+                  onClick={() => void runScenario("Slow payment", {
+                    payment: { delayMs: 1500, failure: false },
+                    inventory: { delayMs: 0 },
+                  })}
+                >
+                  <strong>{runningScenario === "Slow payment" ? "Running…" : "Slow payment"}</strong>
+                  <small>Inject 1.5 s delay</small>
+                </button>
+                <button
+                  type="button"
+                  className="scenario-button failure"
+                  disabled={running || saving}
+                  onClick={() => void runScenario("Payment failure", {
+                    payment: { delayMs: 0, failure: true },
+                    inventory: { delayMs: 0 },
+                  })}
+                >
+                  <strong>{runningScenario === "Payment failure" ? "Running…" : "Payment failure"}</strong>
+                  <small>Trace an HTTP 500</small>
+                </button>
+                <span className="scenario-note">Each preset updates the simulator and runs a checkout.</span>
+              </div>
               {checkout && (
                 <div className={`checkout-result ${checkout.error ? "error" : "success"}`} role="status">
                   <div className="checkout-result-title">
@@ -265,7 +337,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               className="icon-button small"
               title="Reset simulation"
               aria-label="Reset simulation"
-              disabled={saving}
+              disabled={saving || running}
               onClick={() => void saveConfig({
                 payment: { delayMs: 0, failure: false },
                 inventory: { delayMs: 0 },
@@ -281,7 +353,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               hint="Added to the payment span"
               value={config.payment.delayMs}
               options={[0, 500, 1500, 3000]}
-              disabled={saving}
+              disabled={saving || running}
               onChange={(value) => void saveConfig({ ...config, payment: { ...config.payment, delayMs: value } })}
             />
             <ControlSelect
@@ -289,7 +361,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               hint="Added to the inventory span"
               value={config.inventory.delayMs}
               options={[0, 500, 1500]}
-              disabled={saving}
+              disabled={saving || running}
               onChange={(value) => void saveConfig({ ...config, inventory: { ...config.inventory, delayMs: value } })}
             />
             <label className="switch-row">
@@ -301,7 +373,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
                 <input
                   type="checkbox"
                   checked={config.payment.failure}
-                  disabled={saving}
+                  disabled={saving || running}
                   onChange={(event) => void saveConfig({
                     ...config,
                     payment: { ...config.payment, failure: event.target.checked },
@@ -321,7 +393,11 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               <span>
                 {saving
                   ? "Saving changes…"
-                  : configError
+                  : running
+                    ? runningScenario
+                      ? `Running ${runningScenario} scenario…`
+                      : "Checkout in progress…"
+                    : configError
                     ? "Showing the last saved values."
                     : savedAt
                       ? `Saved at ${savedAt}`
