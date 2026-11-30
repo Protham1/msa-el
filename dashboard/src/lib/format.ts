@@ -1,3 +1,5 @@
+import { serviceLine } from "./services";
+
 const numberFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
 export function formatMs(value: number): string {
@@ -66,21 +68,10 @@ export function shortTraceId(traceId: string, length = 12): string {
   return traceId.length > length ? traceId.slice(0, length) : traceId;
 }
 
-const SERVICE_COLORS = [
-  "#5cc8e8",
-  "#a78bfa",
-  "#5bd6a2",
-  "#f2c66d",
-  "#f28b95",
-  "#7aa7ff",
-  "#f0a66e",
-  "#8dd6c2",
-];
-
 export function serviceColors(serviceNames: Iterable<string>): Map<string, string> {
   const map = new Map<string, string>();
-  [...new Set(serviceNames)].sort().forEach((name, index) => {
-    map.set(name, SERVICE_COLORS[index % SERVICE_COLORS.length]);
-  });
+  for (const name of new Set(serviceNames)) {
+    map.set(name, serviceLine(name).color);
+  }
   return map;
 }

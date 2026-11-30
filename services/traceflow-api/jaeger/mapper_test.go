@@ -116,6 +116,140 @@ func TestMapTraceDataUsesAttributesForErrorStatus(t *testing.T) {
 	}
 }
 
+func TestMapTraceDataMapsSpanKind(t *testing.T) {
+	payload := `{
+	  "resourceSpans":[{
+	    "resource":{"attributes":[{"key":"service.name","value":{"stringValue":"gateway"}}]},
+	    "scopeSpans":[{"spans":[
+	      {
+	        "traceId":"0123456789abcdef0123456789abcdef",
+	        "spanId":"1111111111111111",
+	        "name":"server span",
+	        "kind":2,
+	        "startTimeUnixNano":"100",
+	        "endTimeUnixNano":"200"
+	      },
+	      {
+	        "traceId":"0123456789abcdef0123456789abcdef",
+	        "spanId":"2222222222222222",
+	        "name":"client span",
+	        "kind":3,
+	        "startTimeUnixNano":"300",
+	        "endTimeUnixNano":"400"
+	      },
+	      {
+	        "traceId":"0123456789abcdef0123456789abcdef",
+	        "spanId":"3333333333333333",
+	        "name":"internal span",
+	        "kind":1,
+	        "startTimeUnixNano":"500",
+	        "endTimeUnixNano":"600"
+	      },
+	      {
+	        "traceId":"0123456789abcdef0123456789abcdef",
+	        "spanId":"4444444444444444",
+	        "name":"unspecified span",
+	        "startTimeUnixNano":"700",
+	        "endTimeUnixNano":"800"
+	      }
+	    ]}]
+	  }]
+	}`
+
+	var data traceData
+	if err := json.Unmarshal([]byte(payload), &data); err != nil {
+		t.Fatal(err)
+	}
+	traces, err := mapTraceData(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != 1 {
+		t.Fatalf("got %d traces, want 1", len(traces))
+	}
+
+	want := map[string]string{
+		"server span":      "server",
+		"client span":      "client",
+		"internal span":    "internal",
+		"unspecified span": "unspecified",
+	}
+	got := make(map[string]string, len(traces[0].Spans))
+	for _, span := range traces[0].Spans {
+		got[span.OperationName] = span.Kind
+	}
+	for operation, kind := range want {
+		if got[operation] != kind {
+			t.Errorf("%s kind = %q, want %q", operation, got[operation], kind)
+		}
+	}
+}
+
+func TestSummarizeReadsScenarioTagsFromRootSpan(t *testing.T) {
+	trace := models.TraceDetail{
+		TraceID:    "0123456789abcdef",
+		DurationMs: 25,
+		StartTime:  "2026-11-30T12:00:00Z",
+		Spans: []models.Span{
+			{
+				SpanID:            "root",
+				ServiceName:       "traceflow-api",
+				OperationName:     "demo.checkout",
+				StartTimeUnixNano: "1000000",
+				DurationMs:        25,
+				Status:            models.SpanStatusOK,
+				Attributes: map[string]any{
+					"demo.scenario": "slow-payment",
+					"demo.phase":    "fault",
+				},
+			},
+			{
+				SpanID:            "child",
+				ParentSpanID:      "root",
+				ServiceName:       "gateway",
+				OperationName:     "POST /checkout",
+				StartTimeUnixNano: "1000001",
+				DurationMs:        20,
+				Status:            models.SpanStatusOK,
+				Attributes: map[string]any{
+					"demo.scenario": "ignored",
+					"demo.phase":    "ignored",
+				},
+			},
+		},
+	}
+
+	summary := Summarize(trace)
+	if summary.RootService != "traceflow-api" || summary.RootOperation != "demo.checkout" {
+		t.Errorf("root = %s/%s, want demo.checkout/traceflow-api", summary.RootOperation, summary.RootService)
+	}
+	if summary.Scenario != "slow-payment" {
+		t.Errorf("scenario = %q, want slow-payment from the root span", summary.Scenario)
+	}
+	if summary.Phase != "fault" {
+		t.Errorf("phase = %q, want fault from the root span", summary.Phase)
+	}
+}
+
+func TestSummarizeLeavesScenarioTagsEmptyWithoutRootAttributes(t *testing.T) {
+	trace := models.TraceDetail{
+		TraceID: "0123456789abcdef",
+		Spans: []models.Span{{
+			SpanID:            "root",
+			ServiceName:       "gateway",
+			OperationName:     "POST /checkout",
+			StartTimeUnixNano: "1000000",
+			DurationMs:        10,
+			Status:            models.SpanStatusOK,
+		}},
+	}
+
+	summary := Summarize(trace)
+	if summary.Scenario != "" || summary.Phase != "" {
+		t.Errorf("scenario/phase = %q/%q, want empty without demo tags", summary.Scenario, summary.Phase)
+	}
+}
+
 func TestDependenciesFromTracesUsesCrossServiceParentChildSpans(t *testing.T) {
 	traces := []models.TraceDetail{
 		{Spans: []models.Span{

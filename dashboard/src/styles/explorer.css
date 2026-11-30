@@ -1,0 +1,399 @@
+/*
+ * Trace explorer operator controls (dark workspace).
+ *
+ * Page-specific layout for the extra service/scenario/duration filters, sort,
+ * auto-refresh and the loaded-window control. Shared primitives (panel,
+ * toolbar, search box, segmented status filter, table, buttons) live in
+ * styles.css; this file only arranges them and adds the operator affordances.
+ */
+
+.explorer {
+  min-width: 0;
+}
+
+.explorer .explorer-toolbar {
+  align-items: flex-end;
+  gap: 8px 12px;
+  padding: 14px 20px 12px;
+}
+
+.explorer .explorer-search {
+  width: auto;
+  min-width: 220px;
+  flex: 2 1 300px;
+}
+
+.explorer .explorer-search .search-box {
+  width: 100%;
+}
+
+.explorer .explorer-search .search-box > svg {
+  flex: 0 0 auto;
+}
+
+/* Filter fields carry a quiet uppercase label above the dark select. */
+
+.explorer .select-field,
+.explorer .filter-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.explorer-toolbar > .select-field {
+  flex: 1 1 160px;
+}
+
+.explorer .select-field select {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+}
+
+.explorer .field-label {
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Full trace ID cue, kept inside the search column. */
+
+.explorer .trace-id-hint {
+  padding-inline: 1px;
+}
+
+/* Status + result actions share the second ruled row. */
+
+.explorer .explorer-command-row {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.explorer-command-row .filter-field {
+  flex: 0 0 auto;
+}
+
+.explorer-command-row .segmented button {
+  white-space: nowrap;
+}
+
+.explorer-command-row .segmented button span {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer .explorer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  margin-left: auto;
+}
+
+.explorer-actions .secondary-button {
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.explorer .explorer-count {
+  margin-left: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer .explorer-count b {
+  color: var(--accent-strong);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.explorer .explorer-count-context {
+  color: var(--faint);
+}
+
+/* Third ruled row: sort, quiet refresh, and the loaded-window control. */
+
+.explorer .explorer-operator-row {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.explorer-operator-row .select-field {
+  flex: 0 0 auto;
+}
+
+.explorer-operator-row .select-field select {
+  min-width: 138px;
+}
+
+.explorer .explorer-live {
+  min-height: 36px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.explorer .explorer-refresh-toggle {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.explorer .explorer-refresh-toggle:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.explorer .explorer-refresh-toggle[aria-pressed="true"] {
+  border-color: rgba(92, 200, 232, 0.32);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.explorer .explorer-refresh-toggle[aria-pressed="true"]:hover {
+  border-color: rgba(92, 200, 232, 0.5);
+  background: rgba(92, 200, 232, 0.16);
+  color: var(--accent-strong);
+}
+
+.explorer .explorer-refresh-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-3);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.explorer .explorer-refresh-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.explorer .explorer-refresh-toggle[aria-pressed="true"] .explorer-refresh-track {
+  border-color: rgba(92, 200, 232, 0.4);
+  background: rgba(92, 200, 232, 0.16);
+}
+
+.explorer .explorer-refresh-toggle[aria-pressed="true"] .explorer-refresh-track::after {
+  transform: translateX(12px);
+  background: var(--accent);
+}
+
+.explorer .explorer-live-state {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.explorer .explorer-live-state i {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.explorer .explorer-live-state.is-live {
+  color: #93e7c6;
+}
+
+.explorer .explorer-live-state.is-live i {
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(79, 209, 161, 0.12);
+  animation: explorer-live-pulse 2.4s ease-in-out infinite;
+}
+
+.explorer .explorer-live-state.is-paused {
+  color: #d8c08c;
+}
+
+.explorer .explorer-live-state.is-paused i {
+  background: var(--amber);
+}
+
+.explorer .explorer-live-state.is-error {
+  color: #f0a1a8;
+}
+
+.explorer .explorer-live-state.is-error i {
+  background: var(--red);
+}
+
+@keyframes explorer-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.explorer .explorer-operator-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.explorer-operator-actions .secondary-button {
+  height: 36px;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.explorer-operator-actions .secondary-button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.explorer-operator-actions .secondary-button:disabled:hover {
+  border-color: var(--border);
+  color: var(--text-2);
+}
+
+.explorer .explorer-refresh-note {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: #f0a1a8;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.explorer .explorer-refresh-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+/* Loaded table stays inside the panel at every width. */
+
+.explorer .explorer-table {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 1000px) {
+  .explorer .explorer-search {
+    flex-basis: 100%;
+  }
+
+  .explorer-toolbar > .select-field {
+    flex: 1 1 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .explorer .explorer-toolbar {
+    gap: 8px 10px;
+    padding: 12px 14px;
+  }
+
+  .explorer .explorer-command-row,
+  .explorer .explorer-operator-row {
+    gap: 10px;
+  }
+
+  .explorer .explorer-actions {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 620px) {
+  .explorer-toolbar > .select-field {
+    flex: 1 1 calc(50% - 5px);
+  }
+
+  .explorer .explorer-command-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .explorer-command-row .filter-field,
+  .explorer-command-row .segmented {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .explorer .explorer-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .explorer .explorer-count {
+    flex-basis: 100%;
+  }
+
+  .explorer-operator-row .select-field {
+    flex-basis: 100%;
+  }
+
+  .explorer-operator-row .select-field select {
+    width: 100%;
+  }
+
+  .explorer .explorer-live {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .explorer .explorer-operator-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .explorer-operator-actions .secondary-button {
+    width: 100%;
+    justify-content: center;
+  }
+}

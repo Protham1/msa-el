@@ -25,6 +25,11 @@ export default function TraceTable({ traces, showStarted = false }: Props) {
           <span className="cell-main">
             <strong>{trace.rootOperation}</strong>
             <small>
+              {trace.scenario && trace.scenario !== "manual" && (
+                <span className="scenario-tag" title={trace.phase ? `${trace.scenario} · ${trace.phase}` : trace.scenario}>
+                  {trace.scenario}
+                </span>
+              )}
               {displayServiceName(trace.rootService)} · {pluralize(trace.spanCount, "span")} · {pluralize(trace.serviceNames.length, "service")}
             </small>
           </span>

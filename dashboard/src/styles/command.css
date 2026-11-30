@@ -1,0 +1,684 @@
+/* Dark command palette, topbar trigger and toast stack.
+   All colour, radius and type tokens come from ../styles.css so this file
+   stays in step with the rest of the developer shell. */
+
+/* ---------- Topbar trigger ---------- */
+
+.command-trigger {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 7px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.command-trigger:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.command-trigger:active {
+  background: var(--surface-3);
+}
+
+.command-trigger svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: color 140ms ease;
+}
+
+.command-trigger:hover svg {
+  color: var(--accent);
+}
+
+.command-trigger-kbd {
+  min-width: 30px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.command-trigger:hover .command-trigger-kbd {
+  border-color: var(--border-strong);
+  color: var(--text-2);
+}
+
+/* ---------- Shared screen-reader text ---------- */
+
+.command-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- Overlay and dialog ---------- */
+
+.command-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: clamp(64px, 16vh, 156px) 20px 32px;
+  overflow-y: auto;
+  background: rgba(3, 7, 12, 0.72);
+  animation: tf-command-scrim-in 120ms ease-out both;
+}
+
+.command-dialog {
+  width: min(620px, 100%);
+  max-height: min(72vh, 680px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--surface-2), var(--surface) 44%);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55), 0 4px 14px rgba(0, 0, 0, 0.4);
+  animation: tf-command-dialog-in 140ms ease-out both;
+}
+
+/* ---------- Search row ---------- */
+
+.command-dialog-head {
+  flex: 0 0 auto;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+}
+
+.command-dialog-head:focus-within {
+  border-bottom-color: rgba(92, 200, 232, 0.32);
+}
+
+.command-search-icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: color 120ms ease;
+}
+
+.command-dialog-head:focus-within .command-search-icon {
+  color: var(--accent);
+}
+
+.command-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  caret-color: var(--accent);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 450;
+  letter-spacing: -0.005em;
+}
+
+.command-input::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+
+.command-input:focus-visible {
+  outline: none;
+}
+
+.command-esc {
+  flex: 0 0 auto;
+  min-width: 34px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.command-esc:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* ---------- Command list ---------- */
+
+.command-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px 0 6px;
+}
+
+.command-group {
+  min-width: 0;
+}
+
+.command-group + .command-group {
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid var(--border);
+}
+
+.command-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px 4px;
+}
+
+.command-group-label {
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.13em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.command-group-count {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.command-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  margin: 1px 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 110ms ease, box-shadow 110ms ease;
+}
+
+.command-row:hover {
+  background: var(--surface-3);
+}
+
+.command-row[data-selected="true"] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(92, 200, 232, 0.1);
+}
+
+.command-row[data-disabled="true"] {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.command-row[data-disabled="true"]:hover,
+.command-row[data-disabled="true"][data-selected="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.command-icon {
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  transition: color 110ms ease;
+}
+
+.command-row:hover .command-icon {
+  color: var(--text-2);
+}
+
+.command-row[data-selected="true"] .command-icon {
+  color: var(--accent);
+}
+
+.command-row[data-disabled="true"] .command-icon {
+  color: var(--faint);
+}
+
+.command-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.command-label {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-detail {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-row:hover .command-label {
+  color: #f2f9ff;
+}
+
+.command-row[data-selected="true"] .command-label {
+  color: var(--accent-strong);
+}
+
+.command-row[data-selected="true"] .command-detail {
+  color: var(--text-2);
+}
+
+.command-meta {
+  min-width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color 110ms ease;
+}
+
+.command-row:hover .command-meta {
+  color: var(--text-2);
+}
+
+.command-row[data-selected="true"] .command-meta {
+  color: var(--accent-strong);
+}
+
+.command-row[data-disabled="true"] .command-meta {
+  color: var(--faint);
+}
+
+/* Loading and error notes keep the same rhythm as rows. */
+.command-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 16px 9px 44px;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.command-note-error {
+  color: #f0a1a8;
+}
+
+.command-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 36px 20px 40px;
+  text-align: center;
+}
+
+.command-empty strong {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.command-empty span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* ---------- Footer ---------- */
+
+.command-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.command-foot-hints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.command-foot-hints span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--faint);
+  font-size: 8.5px;
+  font-weight: 550;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.command-foot-hints kbd {
+  min-width: 17px;
+  height: 17px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.command-foot-count {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- Toasts ---------- */
+
+.ws-toast-stack {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 300;
+  width: min(360px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.ws-toast {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) 24px;
+  align-items: start;
+  gap: 10px;
+  padding: 11px 9px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0) 42%), var(--surface-2);
+  color: var(--text);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+  animation: tf-toast-in 160ms ease-out both;
+}
+
+.ws-toast-tone {
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  display: block;
+  border-radius: 2px;
+  background: var(--faint);
+  box-shadow: 0 0 0 3px rgba(124, 142, 162, 0.08);
+}
+
+.ws-toast-tone.success {
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(79, 209, 161, 0.1);
+}
+
+.ws-toast-tone.warning {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px rgba(240, 198, 116, 0.1);
+}
+
+.ws-toast-tone.error {
+  background: var(--red);
+  box-shadow: 0 0 0 3px rgba(242, 122, 133, 0.1);
+}
+
+.ws-toast-tone.info {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(92, 200, 232, 0.1);
+}
+
+.ws-toast-body {
+  min-width: 0;
+}
+
+.ws-toast-title {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ws-toast-detail {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ws-toast-link {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding-bottom: 1px;
+  border-bottom: 1px solid rgba(92, 200, 232, 0.3);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.ws-toast-link:hover {
+  border-bottom-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+
+.ws-toast-dismiss {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.ws-toast-dismiss:hover {
+  border-color: var(--border);
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes tf-command-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes tf-command-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tf-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 760px) {
+  /* The sidebar becomes a four-item bottom bar at this width. */
+  .nav {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .command-trigger {
+    width: 36px;
+    padding: 0;
+  }
+
+  .command-trigger-kbd {
+    display: none;
+  }
+
+  .command-overlay {
+    padding: calc(10px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .command-dialog {
+    width: 100%;
+    max-width: none;
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    border-radius: 12px;
+  }
+
+  .command-dialog-head {
+    min-height: 56px;
+    padding: 10px 10px 10px 14px;
+  }
+
+  /* 16px stops iOS from zooming the whole sheet when the field is focused. */
+  .command-input {
+    font-size: 16px;
+  }
+
+  .command-row {
+    min-height: 46px;
+  }
+
+  .ws-toast-stack {
+    left: 10px;
+    right: 10px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    width: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  /* Mobile keyboards have no Esc key; give the search field the space. */
+  .command-esc {
+    display: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .command-foot {
+    gap: 10px;
+  }
+
+  .command-foot-count {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-overlay,
+  .command-dialog,
+  .ws-toast {
+    animation: none;
+  }
+
+  .command-trigger,
+  .command-trigger svg,
+  .command-trigger-kbd,
+  .command-esc,
+  .command-row,
+  .command-icon,
+  .command-meta,
+  .ws-toast-dismiss {
+    transition: none;
+  }
+}

@@ -4,3 +4,10 @@
 dashboard/node_modules
 dashboard/dist
 **/*.exe
+# Local `go build` outputs match the service directory names.
+services/*/auth-service
+services/*/gateway
+services/*/inventory-service
+services/*/order-service
+services/*/payment-service
+services/*/traceflow-api

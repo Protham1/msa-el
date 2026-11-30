@@ -45,6 +45,7 @@ type otlpSpan struct {
 	SpanID            string      `json:"spanId"`
 	ParentSpanID      string      `json:"parentSpanId"`
 	Name              string      `json:"name"`
+	Kind              int         `json:"kind"`
 	StartTimeUnixNano string      `json:"startTimeUnixNano"`
 	EndTimeUnixNano   string      `json:"endTimeUnixNano"`
 	Attributes        []keyValue  `json:"attributes"`
@@ -149,8 +150,12 @@ func Summarize(trace models.TraceDetail) models.TraceSummary {
 	sort.Strings(serviceNames)
 
 	rootOperation, rootService := "", ""
+	scenario, phase := "", ""
 	if len(roots) > 0 {
-		rootOperation, rootService = roots[0].OperationName, roots[0].ServiceName
+		root := roots[0]
+		rootOperation, rootService = root.OperationName, root.ServiceName
+		scenario, _ = root.Attributes["demo.scenario"].(string)
+		phase, _ = root.Attributes["demo.phase"].(string)
 	}
 	return models.TraceSummary{
 		TraceID:       trace.TraceID,
@@ -161,6 +166,8 @@ func Summarize(trace models.TraceDetail) models.TraceSummary {
 		SpanCount:     len(trace.Spans),
 		ServiceNames:  serviceNames,
 		HasError:      hasError,
+		Scenario:      scenario,
+		Phase:         phase,
 	}
 }
 
@@ -346,6 +353,7 @@ func mapSpan(raw otlpSpan, service string) (mappedSpan, error) {
 			ParentSpanID:      raw.ParentSpanID,
 			ServiceName:       service,
 			OperationName:     raw.Name,
+			Kind:              spanKindName(raw.Kind),
 			StartTimeUnixNano: raw.StartTimeUnixNano,
 			DurationMs:        float64(end-start) / float64(time.Millisecond),
 			Status:            status,
@@ -356,6 +364,26 @@ func mapSpan(raw otlpSpan, service string) (mappedSpan, error) {
 		endNano:   end,
 		hasError:  status == models.SpanStatusError,
 	}, nil
+}
+
+// spanKindName converts the OTLP span kind enum into the string exposed by the
+// API. Unknown values fall back to "unspecified" so the dashboard always has a
+// stable value to render.
+func spanKindName(kind int) string {
+	switch kind {
+	case 1:
+		return "internal"
+	case 2:
+		return "server"
+	case 3:
+		return "client"
+	case 4:
+		return "producer"
+	case 5:
+		return "consumer"
+	default:
+		return "unspecified"
+	}
 }
 
 func makeTrace(traceID string, spans []mappedSpan) (models.TraceDetail, error) {

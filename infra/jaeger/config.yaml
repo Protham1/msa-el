@@ -1,0 +1,57 @@
+# TraceFlow Jaeger v2 all-in-one configuration with persistent Badger storage.
+#
+# Mounted into the container read-only at /etc/jaeger/config.yaml and loaded
+# with `--config /etc/jaeger/config.yaml` (see docker-compose.yml).
+# Jaeger v2 is configured only via YAML; it does not read Jaeger v1 env vars.
+
+service:
+  extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    resource:
+      service.name: jaeger
+    logs:
+      level: info
+
+extensions:
+  healthcheckv2:
+    use_v2: true
+    http:
+      endpoint: 0.0.0.0:13133
+
+  jaeger_query:
+    storage:
+      traces: traceflow_store
+    http:
+      endpoint: 0.0.0.0:16686
+
+  jaeger_storage:
+    backends:
+      traceflow_store:
+        badger:
+          directories:
+            keys: /badger/keys
+            values: /badger/values
+          ephemeral: false
+          # Retention: 720h = 30 days. Badger expires spans after this age.
+          ttl:
+            spans: 720h
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: traceflow_store

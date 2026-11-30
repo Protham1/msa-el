@@ -9,11 +9,30 @@
 name: traceflow
 
 services:
+  # One-shot preparation of the Badger volume. Jaeger runs as 10001:10001, so
+  # the mount point and its key/value directories must be writable by that UID.
+  jaeger-data-init:
+    image: alpine:3.22
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - mkdir -p /badger/keys /badger/values && chown -R 10001:10001 /badger
+    volumes:
+      - jaeger-data:/badger
+
   jaeger:
     image: jaegertracing/jaeger:2.23.0
+    command: ["--config", "/etc/jaeger/config.yaml"]
     ports:
       - "16686:16686"
       - "4318:4318"
+    volumes:
+      - ./infra/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+      - jaeger-data:/badger
+    depends_on:
+      jaeger-data-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:16686/"]
       interval: 10s
@@ -73,6 +92,8 @@ services:
         SERVICE: auth-service
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318
+      AUTH_DELAY_MS: "100"
+      AUTH_FAILURE: "false"
     ports:
       - "8081:8081"
     healthcheck:
@@ -174,9 +195,9 @@ services:
   dashboard:
     build:
       context: ./dashboard
-      args:
-        # The browser runs on the host, so this is the host-published API port.
-        VITE_API_BASE_URL: http://localhost:8090
+      # The production SPA calls /api/... on its own origin; nginx proxies
+      # those requests to traceflow-api, so no host-specific API URL is baked
+      # into the bundle. The API stays published on 8090 for curl/direct use.
     ports:
       - "5173:80"
     healthcheck:
@@ -188,3 +209,7 @@ services:
     depends_on:
       traceflow-api:
         condition: service_healthy
+
+volumes:
+  # Persistent Badger keys/values for Jaeger. Removed by `docker compose down -v`.
+  jaeger-data:

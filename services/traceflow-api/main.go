@@ -58,8 +58,11 @@ func main() {
 	}
 
 	outbound := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: otelhttp.NewTransport(http.DefaultTransport),
+		Timeout: 30 * time.Second,
+		Transport: otelhttp.NewTransport(
+			http.DefaultTransport,
+			otelhttp.WithFilter(shouldTraceOutboundRequest),
+		),
 	}
 	api, err := handlers.New(jaegerClient, urls, outbound)
 	if err != nil {
@@ -68,9 +71,7 @@ func main() {
 	handler := otelhttp.NewHandler(
 		api.Handler(handlers.ParseAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS"))),
 		"traceflow-api.server",
-		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path == "/api/demo/checkout"
-		}),
+		otelhttp.WithFilter(shouldTraceServerRequest),
 	)
 
 	port := envOr("TRACEFLOW_API_PORT", "8090")
@@ -87,6 +88,9 @@ func main() {
 	}
 	go func() {
 		<-ctx.Done()
+		// Stop the live traffic loop before draining the server so it cannot
+		// outlive the process.
+		api.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -101,6 +105,21 @@ func main() {
 	if err := provider.Shutdown(context.Background()); err != nil {
 		log.Printf("tracer provider shutdown failed: %v", err)
 	}
+}
+
+// shouldTraceServerRequest limits server spans to demo checkout and refund
+// requests. The CORS preflight for the same paths must not create a trace.
+func shouldTraceServerRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	return r.URL.Path == "/api/demo/checkout" || r.URL.Path == "/api/demo/refund"
+}
+
+// shouldTraceOutboundRequest keeps simulator control-plane calls out of the
+// trace data. Checkout calls to the Gateway remain traced.
+func shouldTraceOutboundRequest(r *http.Request) bool {
+	return !strings.HasSuffix(r.URL.Path, "/config")
 }
 
 func envOr(key, fallback string) string {
