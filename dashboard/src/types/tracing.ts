@@ -39,6 +39,9 @@ export interface ServiceNode {
   status: "healthy" | "degraded" | "unknown";
   averageLatencyMs?: number | null;
   requestCount?: number | null;
+  recentRequestCount?: number | null;
+  recentErrorCount?: number | null;
+  recentErrorRate?: number | null;
 }
 
 export interface DependencyEdge {

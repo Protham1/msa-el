@@ -296,6 +296,11 @@ For the first pass:
 - Return the known demo topology
 - Mark the result as static demo topology
 - Do not claim the topology was discovered from Jaeger unless parent/child data has been used to derive edges
+- Report service `status` separately from request outcomes; it reflects TCP reachability.
+- Include `errorWindowSeconds` and per-node `recentRequestCount`, `recentErrorCount`, and `recentErrorRate` from checkout traces in that window. Count a failed trace once per service even if multiple spans in that service failed.
+- Leave recent metrics unavailable in the static fallback rather than inferring them from the topology.
+
+The current error window is five minutes. A service may therefore be reachable and healthy while also reporting recent failed checkout traces.
 
 Known nodes:
 
