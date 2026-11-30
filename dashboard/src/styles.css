@@ -444,32 +444,6 @@ h1, h2, h3, p { margin: 0; }
 .primary-button:hover { filter: brightness(1.06); }
 .primary-button:active { transform: translateY(1px); }
 .primary-button:disabled { opacity: 0.6; cursor: wait; transform: none; }
-.scenario-presets {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
-}
-.scenario-heading, .scenario-note { grid-column: 1 / -1; color: var(--muted); font-size: 10px; }
-.scenario-note { color: var(--faint); line-height: 1.45; }
-.scenario-button {
-  min-width: 0;
-  padding: 9px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  color: var(--text-2);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
-}
-.scenario-button:hover:not(:disabled) { border-color: rgba(92, 200, 232, 0.45); background: var(--surface-2); }
-.scenario-button.slow:hover:not(:disabled) { border-color: rgba(242, 198, 109, 0.55); }
-.scenario-button.failure { border-color: rgba(242, 122, 133, 0.2); }
-.scenario-button.failure:hover:not(:disabled) { border-color: rgba(242, 122, 133, 0.6); }
-.scenario-button:disabled { opacity: 0.55; cursor: wait; }
-.scenario-button strong, .scenario-button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scenario-button strong { font-size: 10px; font-weight: 600; }
-.scenario-button small { margin-top: 4px; color: var(--faint); font-size: 8.5px; }
 .checkout-result {
   display: grid;
   gap: 5px;
@@ -1377,7 +1351,6 @@ a.secondary-button { text-decoration: none; }
 .map-legend i.healthy { background: var(--green); }
 .map-legend i.degraded { background: var(--red); }
 .map-legend i.unknown { background: var(--faint); }
-.map-legend i.recent-errors { background: var(--red); }
 .node-panel {
   position: relative;
   align-self: start;
@@ -1414,7 +1387,6 @@ a.secondary-button { text-decoration: none; }
 }
 .node-panel dt { color: var(--muted); }
 .node-panel dd { margin: 0; max-width: 62%; color: var(--text-2); text-align: right; overflow-wrap: anywhere; }
-.node-panel dd.has-recent-errors { color: var(--red); font-weight: 600; }
 .node-panel p { margin-top: 14px; color: var(--muted); font-size: 10.5px; line-height: 1.65; }
 .flow-node {
   position: relative;
@@ -1433,7 +1405,6 @@ a.secondary-button { text-decoration: none; }
 .react-flow__node:hover .flow-node { border-color: rgba(148, 170, 200, 0.36); transform: translateY(-1px); }
 .flow-node.healthy { border-color: rgba(79, 209, 161, 0.26); }
 .flow-node.degraded { border-color: rgba(242, 122, 133, 0.28); }
-.flow-node.has-recent-errors { border-color: rgba(242, 122, 133, 0.7); }
 .flow-node.selected { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(92, 200, 232, 0.12), 0 12px 28px rgba(0, 0, 0, 0.26); }
 .flow-node-icon {
   width: 30px;
@@ -1455,21 +1426,6 @@ a.secondary-button { text-decoration: none; }
 .flow-node-status { width: 6px; height: 6px; flex: 0 0 auto; margin-left: auto; border-radius: 50%; background: var(--faint); }
 .flow-node-status.healthy { background: var(--green); }
 .flow-node-status.degraded { background: var(--red); }
-.flow-node-error-badge {
-  position: absolute;
-  top: -8px;
-  right: -7px;
-  z-index: 2;
-  padding: 3px 5px;
-  border: 1px solid rgba(242, 122, 133, 0.55);
-  border-radius: 999px;
-  background: #3a2028;
-  color: #ffc0c5;
-  font-size: 8px;
-  font-weight: 700;
-  line-height: 1;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
-}
 .flow-handle { width: 5px; height: 5px; opacity: 0; border: 0; background: #3f5878; }
 .react-flow__controls {
   display: flex;

@@ -57,7 +57,6 @@ export const api = {
   dependencies: () => request<{
     dataSource: "static" | "telemetry";
     message?: string;
-    errorWindowSeconds?: number;
     nodes: ServiceNode[];
     edges: DependencyEdge[];
   }>("/api/dependencies"),

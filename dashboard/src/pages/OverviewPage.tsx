@@ -46,7 +46,6 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
   const [error, setError] = useState("");
   const [checkout, setCheckout] = useState<CheckoutResult | null>(null);
   const [running, setRunning] = useState(false);
-  const [runningScenario, setRunningScenario] = useState("");
   const [config, setConfig] = useState<DemoConfig>({
     auth: { delayMs: 100, failure: false },
     payment: { delayMs: 0, failure: false },
@@ -226,34 +225,99 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
     }
   }
 
-  async function runScenario(name: string, next: DemoConfig) {
-    const previous = config;
-    let configured = false;
-    setRunning(true);
-    setRunningScenario(name);
-    setSaving(true);
-    setCheckout(null);
-    setConfigError("");
-    setSavedAt("");
+  async function runSelectedScenario() {
+    if (!selectedScenarioId) return;
+    setScenarioRunning(true);
+    setRunError("");
+    setScenarioRun(null);
     try {
-      const saved = await api.updateConfig(next);
-      configured = true;
-      setConfig(saved);
-      setSavedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
-      setSaving(false);
-      setCheckout(await api.checkout());
-      await load();
+      const result = await api.runScenario(selectedScenarioId);
+      setScenarioRun(result);
+      await Promise.all([load(), loadConfig()]);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "The guided checkout failed.";
-      if (!configured) {
-        setConfig(previous);
-        setConfigError(message);
-      }
-      setCheckout({ error: message });
+      setScenarioRun(null);
+      setRunError(err instanceof Error ? err.message : "Scenario run failed.");
     } finally {
-      setSaving(false);
-      setRunning(false);
-      setRunningScenario("");
+      setScenarioRunning(false);
+    }
+  }
+
+  async function seedTraffic() {
+    setSeeding(true);
+    setSeedError("");
+    setSeedResult(null);
+    try {
+      const result = await api.seed(5);
+      setSeedResult(result);
+      await Promise.all([load(), loadConfig()]);
+    } catch (err) {
+      setSeedError(err instanceof Error ? err.message : "Could not generate sample traffic.");
+    } finally {
+      setSeeding(false);
+    }
+  }
+
+  async function runRefund() {
+    setRefundRunning(true);
+    setRefund(null);
+    setRefundError("");
+    try {
+      const result = await api.refund();
+      setRefund(result);
+      await load({ quiet: true });
+    } catch (err) {
+      setRefundError(
+        isUnsupported(err)
+          ? "Refunds are not available in this API build."
+          : err instanceof Error ? err.message : "Refund request failed.",
+      );
+    } finally {
+      setRefundRunning(false);
+    }
+  }
+
+  async function startTraffic() {
+    setTrafficBusy(true);
+    setTrafficError("");
+    try {
+      const status = await api.startTraffic(trafficRate, trafficDuration);
+      setTraffic(status);
+      setTrafficUnavailable(false);
+      // Let the first checkouts land in the background without blanking the page.
+      void load({ quiet: true });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setTrafficError("A run is already active");
+        try {
+          setTraffic(await api.traffic());
+          setTrafficUnavailable(false);
+        } catch {
+          // Keep the conflict message; the next status refresh can recover.
+        }
+      } else if (isUnsupported(err)) {
+        setTrafficUnavailable(true);
+      } else {
+        setTrafficError(err instanceof Error ? err.message : "Could not start live traffic.");
+      }
+    } finally {
+      setTrafficBusy(false);
+    }
+  }
+
+  async function stopTraffic() {
+    setTrafficBusy(true);
+    setTrafficError("");
+    try {
+      setTraffic(await api.stopTraffic());
+      void load({ quiet: true });
+    } catch (err) {
+      if (isUnsupported(err)) {
+        setTrafficUnavailable(true);
+      } else {
+        setTrafficError(err instanceof Error ? err.message : "Could not stop live traffic.");
+      }
+    } finally {
+      setTrafficBusy(false);
     }
   }
 
@@ -404,50 +468,48 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               </p>
             </div>
             <div className="checkout-action">
-              <button className="primary-button" onClick={runCheckout} disabled={running || saving}>
-                <Play size={15} fill="currentColor" />
-                {running ? "Running checkout…" : "Run checkout"}
-              </button>
-              <div className="scenario-presets" role="group" aria-label="Guided checkout scenarios">
-                <span className="scenario-heading">Quick scenarios</span>
-                <button
-                  type="button"
-                  className="scenario-button"
-                  disabled={running || saving}
-                  onClick={() => void runScenario("Baseline", {
-                    payment: { delayMs: 0, failure: false },
-                    inventory: { delayMs: 0 },
-                  })}
-                >
-                  <strong>{runningScenario === "Baseline" ? "Running…" : "Baseline"}</strong>
-                  <small>Normal checkout</small>
+              <div className="checkout-buttons">
+                <button className="primary-button" onClick={runCheckout} disabled={running}>
+                  <Play size={15} fill="currentColor" />
+                  {running ? "Running checkout…" : "Run checkout"}
                 </button>
                 <button
-                  type="button"
-                  className="scenario-button slow"
-                  disabled={running || saving}
-                  onClick={() => void runScenario("Slow payment", {
-                    payment: { delayMs: 1500, failure: false },
-                    inventory: { delayMs: 0 },
-                  })}
+                  className="secondary-button refund-button"
+                  onClick={() => void runRefund()}
+                  disabled={refundRunning}
+                  aria-describedby="refund-hint"
+                  title="Refund: API → gateway → order → payment. Honours the payment delay; ignores the payment failure flag."
                 >
-                  <strong>{runningScenario === "Slow payment" ? "Running…" : "Slow payment"}</strong>
-                  <small>Inject 1.5 s delay</small>
+                  {refundRunning ? <LoaderCircle className="spin" size={14} /> : <Undo2 size={14} />}
+                  {refundRunning ? "Running refund…" : "Run refund"}
                 </button>
-                <button
-                  type="button"
-                  className="scenario-button failure"
-                  disabled={running || saving}
-                  onClick={() => void runScenario("Payment failure", {
-                    payment: { delayMs: 0, failure: true },
-                    inventory: { delayMs: 0 },
-                  })}
-                >
-                  <strong>{runningScenario === "Payment failure" ? "Running…" : "Payment failure"}</strong>
-                  <small>Trace an HTTP 500</small>
-                </button>
-                <span className="scenario-note">Each preset updates the simulator and runs a checkout.</span>
               </div>
+              <span className="sr-only" id="refund-hint">
+                A short sequential trace through API, gateway, order and payment. Refunds honour
+                the payment delay but ignore the payment failure flag.
+              </span>
+              {refund && (
+                <div className={`checkout-result ${refundFailed ? "error" : "success"}`} role="status">
+                  <div className="checkout-result-title">
+                    {refundFailed ? <TriangleAlert size={14} /> : <CheckCircle2 size={14} />}
+                    <strong>{refundFailed ? "Refund failed" : "Refund completed"}</strong>
+                  </div>
+                  {refund.traceId && (
+                    <Link className="text-link" to={`/traces/${refund.traceId}`}>
+                      Open refund trace <ArrowUpRight size={12} />
+                    </Link>
+                  )}
+                  {refund.message && <span>{refund.message}</span>}
+                  {refund.error && <span>{refund.error}</span>}
+                  {refundFailed && !refund.error && !refund.message && <span>Refund failed.</span>}
+                </div>
+              )}
+              {refundError && (
+                <div className="controls-error refund-error" role="alert">
+                  <TriangleAlert size={13} />
+                  <span><strong>Refund failed.</strong> {refundError}</span>
+                </div>
+              )}
               {checkout && (
                 <div className={`checkout-result ${checkout.error ? "error" : "success"}`} role="status">
                   <div className="checkout-result-title">
@@ -697,7 +759,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               className="icon-button small"
               title="Reset simulation"
               aria-label="Reset simulation"
-              disabled={saving || running}
+              disabled={saving}
               onClick={() => void saveConfig({
                 auth: { delayMs: 100, failure: false },
                 payment: { delayMs: 0, failure: false },
@@ -740,7 +802,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               hint="Added to the payment span"
               value={config.payment.delayMs}
               options={[0, 500, 1500, 3000]}
-              disabled={saving || running}
+              disabled={saving}
               onChange={(value) => void saveConfig({ ...config, payment: { ...config.payment, delayMs: value } })}
             />
             <ControlSelect
@@ -748,7 +810,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               hint="Added to the inventory span"
               value={config.inventory.delayMs}
               options={[0, 500, 1500]}
-              disabled={saving || running}
+              disabled={saving}
               onChange={(value) => void saveConfig({ ...config, inventory: { ...config.inventory, delayMs: value } })}
             />
             <label className="switch-row">
@@ -760,7 +822,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
                 <input
                   type="checkbox"
                   checked={config.payment.failure}
-                  disabled={saving || running}
+                  disabled={saving}
                   onChange={(event) => void saveConfig({
                     ...config,
                     payment: { ...config.payment, failure: event.target.checked },
@@ -780,11 +842,7 @@ export default function OverviewPage({ refreshKey, onDataStatus }: Props) {
               <span>
                 {saving
                   ? "Saving changes…"
-                  : running
-                    ? runningScenario
-                      ? `Running ${runningScenario} scenario…`
-                      : "Checkout in progress…"
-                    : configError
+                  : configError
                     ? "Showing the last saved values."
                     : savedAt
                       ? `Saved at ${savedAt}`

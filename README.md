@@ -264,40 +264,17 @@ curl -s -X POST http://localhost:8090/api/demo/traffic \
 # Poll status
 curl -s http://localhost:8090/api/demo/traffic
 
-Before the API is running, the Overview, Traces, and Service Map screens show explicit unavailable or waiting states rather than fabricated telemetry.
-
-### Dashboard screens
-
-- `/` — overview metrics, recent traces, one-click baseline/slow-payment/failure scenarios, and simulator controls
-- `/services` — React Flow service topology and service detail panel
-- `/traces` — searchable trace table with service and status filters
-- `/traces/:traceId` — trace summary, waterfall, span hierarchy, span inspector, and measured bottleneck
-
-### API contract used by the dashboard
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /api/overview` | Dashboard summary cards and recent activity |
-| `GET /api/services` | Observed services |
-| `GET /api/traces` | Recent trace summaries |
-| `GET /api/traces/:traceID` | Trace detail and spans |
-| `GET /api/dependencies` | Telemetry-derived or static demo topology |
-| `POST /api/demo/checkout` | Trigger a checkout through Gateway |
-| `GET /api/demo/config` | Read Payment and Inventory configuration |
-| `PUT /api/demo/config` | Update Payment and Inventory configuration |
-
-The API listens on `http://localhost:8090` by default and queries Jaeger at `http://localhost:16686`. The five business services are required for checkout and simulator controls; trace browsing requires Jaeger to have stored traces. Configure alternate addresses with:
-
-```env
-TRACEFLOW_API_PORT=8090
-JAEGER_QUERY_URL=http://localhost:16686
-GATEWAY_URL=http://localhost:8080
-PAYMENT_SERVICE_URL=http://localhost:8083
-INVENTORY_SERVICE_URL=http://localhost:8084
-OTEL_EXPORTER_OTLP_ENDPOINT=localhost:4318
+# Stop early; this is idempotent
+curl -s -X DELETE http://localhost:8090/api/demo/traffic
 ```
 
-The API uses Jaeger 2.23's stable `/api/v3/*` query endpoints and maps OTLP trace responses into dashboard-owned response DTOs. Its service, trace, and dependency routes return observed telemetry; the dependency map uses a labeled demo fallback only when no checkout traces are available. Service `status` is a TCP reachability check, not a business-success signal. Dependency nodes also report `recentRequestCount`, `recentErrorCount`, and `recentErrorRate` from checkout traces in the last five minutes, so a service can be reachable while still showing recent request errors.
+`ratePerSecond` must be between `0.2` and `5`; `durationSeconds` must be between `10` and
+`900`. Invalid input returns 400, and a second start while a run is active returns 409.
+The status object contains `running`, `ratePerSecond`, `durationSeconds`, `startedAt`,
+`stopsAt`, `generated`, `failed`, and `lastError`. `startedAt` and `stopsAt` are omitted
+before the first run; `lastError` keeps the most recent failure message and is omitted
+until one occurs. `generated` counts attempts (including failures), and `failed` is the
+error subset.
 
 Checkouts run **sequentially**, so a slow checkout lowers the effective rate; the generator
 never overlaps two checkouts. Each run is labelled `demo.scenario=live` and

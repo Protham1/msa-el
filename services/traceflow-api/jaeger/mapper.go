@@ -69,12 +69,6 @@ type mappedSpan struct {
 	hasError  bool
 }
 
-type ServiceTraceMetrics struct {
-	RequestCount int
-	ErrorCount   int
-	ErrorRate    float64
-}
-
 func mapTraceData(data traceData) ([]models.TraceDetail, error) {
 	groups := make(map[string][]mappedSpan)
 	for _, resource := range data.ResourceSpans {
@@ -264,47 +258,6 @@ func DependenciesFromTraces(traces []models.TraceDetail) ([]models.ServiceNode, 
 		return edges[i].Source < edges[j].Source
 	})
 	return nodes, edges
-}
-
-func ServiceTraceMetricsFromTraces(traces []models.TraceDetail) map[string]ServiceTraceMetrics {
-	type serviceCounts struct {
-		requests int
-		errors   int
-	}
-
-	counts := make(map[string]*serviceCounts)
-	for _, trace := range traces {
-		seenServices := make(map[string]struct{})
-		failedServices := make(map[string]struct{})
-		for _, span := range trace.Spans {
-			if span.ServiceName == "" || strings.EqualFold(span.ServiceName, "jaeger") {
-				continue
-			}
-			seenServices[span.ServiceName] = struct{}{}
-			if span.Status == models.SpanStatusError {
-				failedServices[span.ServiceName] = struct{}{}
-			}
-		}
-		for serviceName := range seenServices {
-			if counts[serviceName] == nil {
-				counts[serviceName] = &serviceCounts{}
-			}
-			counts[serviceName].requests++
-			if _, failed := failedServices[serviceName]; failed {
-				counts[serviceName].errors++
-			}
-		}
-	}
-
-	metrics := make(map[string]ServiceTraceMetrics, len(counts))
-	for serviceName, count := range counts {
-		metrics[serviceName] = ServiceTraceMetrics{
-			RequestCount: count.requests,
-			ErrorCount:   count.errors,
-			ErrorRate:    float64(count.errors) / float64(count.requests),
-		}
-	}
-	return metrics
 }
 
 func mapSpan(raw otlpSpan, service string) (mappedSpan, error) {

@@ -31,14 +31,20 @@ type ServiceNodeData = {
   status: ServiceNode["status"];
   averageLatencyMs: number | null;
   requestCount: number | null;
-  recentRequestCount: number | null;
-  recentErrorCount: number | null;
-  recentErrorRate: number | null;
-  errorWindowSeconds: number;
   [key: string]: unknown;
 };
 
-const DEFAULT_ERROR_WINDOW_SECONDS = 5 * 60;
+type LayoutScope = "desktop" | "mobile";
+type SavedLayout = Record<string, { x: number; y: number }>;
+
+type ConnectedCall = {
+  id: string;
+  direction: "out" | "in";
+  serviceId: string;
+  serviceName: string;
+  averageLatencyMs: number | null;
+  callCount: number | null;
+};
 
 const STATIC_NODES: ServiceNode[] = [
   { id: "traceflow-api", name: "traceflow-api", status: "unknown" },
@@ -98,7 +104,6 @@ export default function ServiceMapPage({ refreshKey, onDataStatus }: Props) {
   const [services, setServices] = useState<ServiceNode[]>([]);
   const [selected, setSelected] = useState<ServiceNode | null>(null);
   const [dataSource, setDataSource] = useState<"static" | "telemetry">("static");
-  const [errorWindowSeconds, setErrorWindowSeconds] = useState(DEFAULT_ERROR_WINDOW_SECONDS);
   const [sourceMessage, setSourceMessage] = useState("");
   const [announcement, setAnnouncement] = useState("");
   const [customLayout, setCustomLayout] = useState(false);
@@ -145,23 +150,14 @@ export default function ServiceMapPage({ refreshKey, onDataStatus }: Props) {
     try {
       const data = await api.dependencies();
       const serviceNodes = data.nodes?.length ? data.nodes : STATIC_NODES;
-      const dependencyEdges = data.edges?.length ? data.edges : STATIC_EDGES;
-      const errorWindow = data.errorWindowSeconds && data.errorWindowSeconds > 0
-        ? data.errorWindowSeconds
-        : DEFAULT_ERROR_WINDOW_SECONDS;
-      setErrorWindowSeconds(errorWindow);
-      setNodes(toFlowNodes(serviceNodes, compact, errorWindow).map((node) => ({
-        ...node,
-        selected: node.id === selectedIdRef.current,
-      })));
-      setEdges(toFlowEdges(dependencyEdges));
+      const edges = data.edges?.length ? data.edges : STATIC_EDGES;
+      applyTopology(serviceNodes, edges);
       setDataSource(data.dataSource || "static");
       setSourceMessage(data.message || "");
       onDataStatus("live");
     } catch (err) {
       applyTopology(STATIC_NODES, STATIC_EDGES);
       setDataSource("static");
-      setErrorWindowSeconds(DEFAULT_ERROR_WINDOW_SECONDS);
       setSourceMessage("");
       setError(err instanceof Error ? err.message : "Could not reach the dependency API.");
       onDataStatus("unavailable");
@@ -439,7 +435,12 @@ export default function ServiceMapPage({ refreshKey, onDataStatus }: Props) {
           <span><i className="healthy" />Healthy</span>
           <span><i className="degraded" />Degraded</span>
           <span><i className="unknown" />No data</span>
-          <span><i className="recent-errors" />Errors in last {formatErrorWindow(errorWindowSeconds)}</span>
+          <span
+            className="map-legend-note"
+            title="Status is a TCP reachability probe; metrics are sampled from the newest demo traces."
+          >
+            TCP probe · sampled demo traces
+          </span>
         </div>
       </section>
 
@@ -452,18 +453,52 @@ export default function ServiceMapPage({ refreshKey, onDataStatus }: Props) {
           </div>
           <dl>
             <div><dt>Service ID</dt><dd className="mono">{selected.name}</dd></div>
-            <div><dt>Avg inbound latency</dt><dd>{selected.averageLatencyMs != null ? formatLatency(selected.averageLatencyMs) : "Unavailable"}</dd></div>
-            <div><dt>Checkout traces</dt><dd>{selected.requestCount != null ? pluralize(selected.requestCount, "checkout trace") : "Unavailable"}</dd></div>
             <div>
-              <dt>Recent errors ({formatErrorWindow(errorWindowSeconds)})</dt>
-              <dd className={(selected.recentErrorCount ?? 0) > 0 ? "has-recent-errors" : ""}>
-                {selected.recentRequestCount != null
-                  ? `${selected.recentErrorCount ?? 0} / ${selected.recentRequestCount} (${formatMs((selected.recentErrorRate ?? 0) * 100)}%)`
-                  : "No recent checkout traces"}
-              </dd>
+              <dt>Avg inbound latency</dt>
+              <dd>{selected.averageLatencyMs != null ? formatLatency(selected.averageLatencyMs) : "—"}</dd>
+            </div>
+            <div>
+              <dt>Sampled traces</dt>
+              <dd>{selected.requestCount != null ? pluralize(selected.requestCount, "demo trace") : "—"}</dd>
             </div>
           </dl>
-          <p>Health is TCP reachability; recent errors are measured from checkout traces. Latency is the average inbound span across sampled checkout traces.</p>
+          <button
+            type="button"
+            className="map-focus-button"
+            onClick={focusSelection}
+            title="Fit this service and its neighbors"
+          >
+            <LocateFixed size={13} /> Focus
+          </button>
+          <section className="map-connected" aria-labelledby="map-connected-heading">
+            <h3 id="map-connected-heading">Connected to</h3>
+            {connectedCalls.length > 0 ? (
+              <ul className="map-connected-list">
+                {connectedCalls.map((call) => (
+                  <li className="map-connected-row" key={call.id}>
+                    <span className="map-connected-copy">
+                      <span className="map-connected-dir">{call.direction === "out" ? "to" : "from"}</span>
+                      <span className="map-connected-name">{displayServiceName(call.serviceName)}</span>
+                      <span className="map-connected-id">{call.serviceId}</span>
+                    </span>
+                    <span className="map-connected-metrics">
+                      <b>{call.averageLatencyMs != null ? formatLatency(call.averageLatencyMs) : "—"}</b>
+                      <small>{call.callCount != null ? pluralize(call.callCount, "call") : "—"}</small>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="map-connected-empty">No recorded calls.</p>
+            )}
+          </section>
+          <p className="map-panel-note">
+            Status is a TCP reachability probe. Latency and trace counts are sampled from the newest
+            demo traces, including refunds.
+          </p>
+          <p className="map-panel-keys">
+            Drag a node to arrange the map. Arrow keys move the selected node; hold Shift for 60 px.
+          </p>
         </aside>
       )}
     </div>
@@ -471,10 +506,8 @@ export default function ServiceMapPage({ refreshKey, onDataStatus }: Props) {
 }
 
 function ServiceFlowNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
-  const errorCount = data.recentErrorCount ?? 0;
-  const windowLabel = formatErrorWindow(data.errorWindowSeconds);
   return (
-    <div className={`flow-node ${data.status} ${errorCount > 0 ? "has-recent-errors" : ""} ${selected ? "selected" : ""}`}>
+    <div className={`flow-node map-node ${data.status} ${selected ? "selected" : ""}`}>
       <Handle type="target" position={Position.Top} className="flow-handle" />
       <span className={`flow-node-icon ${data.status}`}><Server size={14} /></span>
       <div className="flow-node-copy">
@@ -482,25 +515,14 @@ function ServiceFlowNode({ data, selected }: NodeProps<Node<ServiceNodeData>>) {
         <small>{data.rawName}</small>
       </div>
       <i className={`flow-node-status ${data.status}`} aria-hidden="true" />
-      {errorCount > 0 && (
-        <span
-          className="flow-node-error-badge"
-          title={`${errorCount} failed checkout ${errorCount === 1 ? "trace" : "traces"} in the last ${windowLabel}`}
-          aria-hidden="true"
-        >
-          ! {errorCount}
-        </span>
-      )}
       <Handle type="source" position={Position.Bottom} className="flow-handle" />
     </div>
   );
 }
 
-function toFlowNodes(
-  services: ServiceNode[],
-  compact: boolean,
-  errorWindowSeconds = DEFAULT_ERROR_WINDOW_SECONDS,
-): Node<ServiceNodeData>[] {
+function toFlowNodes(services: ServiceNode[], compact: boolean): Node<ServiceNodeData>[] {
+  // Auth sits to the left of the main column so the observed gateway -> order
+  // refund edge does not pass through its card or label.
   const positions: Record<string, { x: number; y: number }> = compact ? {
     "traceflow-api": { x: 201, y: 0 },
     gateway: { x: 201, y: 125 },
@@ -520,11 +542,7 @@ function toFlowNodes(
     id: service.id,
     type: "service",
     ariaRole: "button",
-    ariaLabel: `Inspect ${displayServiceName(service.name)} service. Status: ${statusLabel(service.status)}.${
-      (service.recentErrorCount ?? 0) > 0
-        ? ` ${service.recentErrorCount} failed checkout ${service.recentErrorCount === 1 ? "trace" : "traces"} in the last ${formatErrorWindow(errorWindowSeconds)}.`
-        : ""
-    }`,
+    ariaLabel: `Inspect ${displayServiceName(service.name)} service. Status: ${statusLabel(service.status)}.`,
     initialWidth: 176,
     initialHeight: 58,
     position: positions[service.id] || {
@@ -537,10 +555,6 @@ function toFlowNodes(
       status: service.status,
       averageLatencyMs: service.averageLatencyMs ?? null,
       requestCount: service.requestCount ?? null,
-      recentRequestCount: service.recentRequestCount ?? null,
-      recentErrorCount: service.recentErrorCount ?? null,
-      recentErrorRate: service.recentErrorRate ?? null,
-      errorWindowSeconds,
     },
   }));
 }
@@ -553,14 +567,7 @@ function serviceFromFlowNode(node: Node<ServiceNodeData>): ServiceNode {
     status: data.status,
     averageLatencyMs: data.averageLatencyMs,
     requestCount: data.requestCount,
-    recentRequestCount: data.recentRequestCount,
-    recentErrorCount: data.recentErrorCount,
-    recentErrorRate: data.recentErrorRate,
   };
-}
-
-function formatErrorWindow(seconds: number) {
-  return seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
 }
 
 function statusLabel(status: ServiceNode["status"]) {
