@@ -447,54 +447,6 @@ func TestDependenciesUsesTelemetryAndKeepsCanonicalNodes(t *testing.T) {
 	}
 }
 
-func TestDependenciesReportsRecentErrorsSeparatelyFromProbeHealth(t *testing.T) {
-	now := time.Now().UTC()
-	makeCheckout := func(traceID string, startedAt time.Time, paymentStatus models.SpanStatus) models.TraceDetail {
-		return models.TraceDetail{
-			TraceID:   traceID,
-			StartTime: startedAt.Format(time.RFC3339Nano),
-			Spans: []models.Span{
-				{SpanID: traceID + "-gateway", ServiceName: "gateway", OperationName: "POST /checkout", StartTimeUnixNano: "1000000000", DurationMs: 100, Status: models.SpanStatusOK},
-				{SpanID: traceID + "-payment", ParentSpanID: traceID + "-gateway", ServiceName: "payment-service", OperationName: "payment.charge", StartTimeUnixNano: "1000000001", DurationMs: 20, Status: paymentStatus},
-			},
-		}
-	}
-	api := newTestAPI(t, &fakeTraceSource{traces: []models.TraceDetail{
-		makeCheckout("failed", now, models.SpanStatusError),
-		makeCheckout("successful", now.Add(-time.Minute), models.SpanStatusOK),
-		makeCheckout("expired", now.Add(-6*time.Minute), models.SpanStatusError),
-	}}, fakeStatuses{
-		"payment-service": probe.StatusHealthy,
-	})
-
-	recorder := httptest.NewRecorder()
-	api.dependencies(recorder, httptest.NewRequest(http.MethodGet, "/api/dependencies", nil))
-
-	var dependencies models.Dependencies
-	if err := json.Unmarshal(recorder.Body.Bytes(), &dependencies); err != nil {
-		t.Fatalf("decode dependencies: %v", err)
-	}
-	if dependencies.ErrorWindowSeconds != int(recentErrorWindow.Seconds()) {
-		t.Errorf("error window = %d seconds, want %d", dependencies.ErrorWindowSeconds, int(recentErrorWindow.Seconds()))
-	}
-	payment, exists := nodeByID(dependencies.Nodes, "payment-service")
-	if !exists {
-		t.Fatal("payment-service node missing")
-	}
-	if payment.Status != probe.StatusHealthy {
-		t.Errorf("payment health = %q, want healthy while its port is reachable", payment.Status)
-	}
-	if payment.RecentRequestCount == nil || *payment.RecentRequestCount != 2 {
-		t.Errorf("recent payment requests = %v, want 2", payment.RecentRequestCount)
-	}
-	if payment.RecentErrorCount == nil || *payment.RecentErrorCount != 1 {
-		t.Errorf("recent payment errors = %v, want 1", payment.RecentErrorCount)
-	}
-	if payment.RecentErrorRate == nil || *payment.RecentErrorRate != 0.5 {
-		t.Errorf("recent payment error rate = %v, want 0.5", payment.RecentErrorRate)
-	}
-}
-
 func TestMergeObservedNodesAppendsUnknownServices(t *testing.T) {
 	canonical := []models.ServiceNode{{ID: "gateway", Name: "gateway", Status: probe.StatusHealthy}}
 	observed := []models.ServiceNode{{ID: "extra-service", Name: "extra-service", Status: "unknown"}}

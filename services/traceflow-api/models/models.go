@@ -48,14 +48,11 @@ type TraceDetail struct {
 }
 
 type ServiceNode struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Status             string   `json:"status"`
-	AverageLatencyMs   *float64 `json:"averageLatencyMs"`
-	RequestCount       *int     `json:"requestCount"`
-	RecentRequestCount *int     `json:"recentRequestCount"`
-	RecentErrorCount   *int     `json:"recentErrorCount"`
-	RecentErrorRate    *float64 `json:"recentErrorRate"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Status           string   `json:"status"`
+	AverageLatencyMs *float64 `json:"averageLatencyMs"`
+	RequestCount     *int     `json:"requestCount"`
 }
 
 type DependencyEdge struct {
@@ -67,11 +64,10 @@ type DependencyEdge struct {
 }
 
 type Dependencies struct {
-	DataSource         string           `json:"dataSource"`
-	Message            string           `json:"message,omitempty"`
-	ErrorWindowSeconds int              `json:"errorWindowSeconds"`
-	Nodes              []ServiceNode    `json:"nodes"`
-	Edges              []DependencyEdge `json:"edges"`
+	DataSource string           `json:"dataSource"`
+	Message    string           `json:"message,omitempty"`
+	Nodes      []ServiceNode    `json:"nodes"`
+	Edges      []DependencyEdge `json:"edges"`
 }
 
 type Overview struct {

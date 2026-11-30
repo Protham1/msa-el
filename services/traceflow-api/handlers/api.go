@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -31,7 +32,6 @@ const (
 	overviewTraceLimit = 1000
 	defaultSnapshotTTL = 2 * time.Second
 	maxRequestBody     = 1 << 20
-	recentErrorWindow  = 5 * time.Minute
 )
 
 // ServiceURLs holds the base URLs of the services the API talks to.
@@ -499,59 +499,24 @@ func (a *API) dependencies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	statuses := a.serviceStatuses(r.Context())
-	nodes := a.canonicalNodes(statuses)
-	if len(checkoutTraces) > 0 {
-		observedNodes, edges := jaeger.DependenciesFromTraces(checkoutTraces)
-		nodes = mergeObservedNodes(nodes, observedNodes, statuses)
-		recentTraces := tracesStartedSince(checkoutTraces, time.Now().UTC())
-		nodes = mergeRecentServiceMetrics(nodes, jaeger.ServiceTraceMetricsFromTraces(recentTraces))
+	nodes := a.canonicalNodes(snapshot.statuses)
+	if len(snapshot.traces) > 0 {
+		observedNodes, edges := jaeger.DependenciesFromTraces(snapshot.traces)
+		nodes = mergeObservedNodes(nodes, observedNodes, snapshot.statuses)
 		writeJSON(w, http.StatusOK, models.Dependencies{
-			DataSource:         "telemetry",
-			ErrorWindowSeconds: int(recentErrorWindow.Seconds()),
-			Nodes:              nodes,
-			Edges:              edges,
+			DataSource: "telemetry",
+			Nodes:      nodes,
+			Edges:      edges,
 		})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, models.Dependencies{
-		DataSource:         "static",
-		Message:            "Awaiting checkout trace data",
-		ErrorWindowSeconds: int(recentErrorWindow.Seconds()),
-		Nodes:              nodes,
-		Edges:              staticDependencyEdges(),
+		DataSource: "static",
+		Message:    "Awaiting checkout trace data",
+		Nodes:      nodes,
+		Edges:      staticDependencyEdges(),
 	})
-}
-
-func tracesStartedSince(traces []models.TraceDetail, now time.Time) []models.TraceDetail {
-	recent := make([]models.TraceDetail, 0, len(traces))
-	now = now.UTC()
-	since := now.Add(-recentErrorWindow)
-	for _, trace := range traces {
-		startedAt, err := time.Parse(time.RFC3339Nano, trace.StartTime)
-		if err != nil || startedAt.Before(since) || startedAt.After(now) {
-			continue
-		}
-		recent = append(recent, trace)
-	}
-	return recent
-}
-
-func mergeRecentServiceMetrics(nodes []models.ServiceNode, metrics map[string]jaeger.ServiceTraceMetrics) []models.ServiceNode {
-	for i := range nodes {
-		metric, exists := metrics[nodes[i].ID]
-		if !exists {
-			continue
-		}
-		requestCount := metric.RequestCount
-		errorCount := metric.ErrorCount
-		errorRate := metric.ErrorRate
-		nodes[i].RecentRequestCount = &requestCount
-		nodes[i].RecentErrorCount = &errorCount
-		nodes[i].RecentErrorRate = &errorRate
-	}
-	return nodes
 }
 
 // mergeObservedNodes keeps the canonical service set stable and layers the
