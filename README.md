@@ -490,7 +490,7 @@ INVENTORY_SERVICE_URL=http://localhost:8084
 OTEL_EXPORTER_OTLP_ENDPOINT=localhost:4318
 ```
 
-The API uses Jaeger 2.23's stable `/api/v3/*` query endpoints and maps OTLP trace responses into dashboard-owned response DTOs. Its service, trace, and dependency routes return observed telemetry; the dependency map uses a labeled demo fallback only when no checkout traces are available. Services only appear as `unknown` health because Jaeger trace data does not establish current process health.
+The API uses Jaeger 2.23's stable `/api/v3/*` query endpoints and maps OTLP trace responses into dashboard-owned response DTOs. Its service, trace, and dependency routes return observed telemetry; the dependency map uses a labeled demo fallback only when no checkout traces are available. Service `status` is a TCP reachability check, not a business-success signal. Dependency nodes also report `recentRequestCount`, `recentErrorCount`, and `recentErrorRate` from checkout traces in the last five minutes, so a service can be reachable while still showing recent request errors.
 
 The trace search covers the previous 24 hours. Overview metrics are computed from up to 1,000 returned traces; `totalTraces` is `null` and `metricsPartial` is `true` when the result reaches that cap. `sampleCount` reports the number of traces used in the calculations.
 

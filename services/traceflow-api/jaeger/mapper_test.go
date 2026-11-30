@@ -219,3 +219,33 @@ func TestDependenciesFromTracesUsesEarliestSpanPerService(t *testing.T) {
 		t.Errorf("request count = %d, want 1 trace", count)
 	}
 }
+
+func TestServiceTraceMetricsFromTracesCountsFailedTracesOncePerService(t *testing.T) {
+	traces := []models.TraceDetail{
+		{TraceID: "failed", Spans: []models.Span{
+			{ServiceName: "gateway", Status: models.SpanStatusOK},
+			{ServiceName: "payment-service", Status: models.SpanStatusError},
+			{ServiceName: "payment-service", Status: models.SpanStatusError},
+		}},
+		{TraceID: "successful", Spans: []models.Span{
+			{ServiceName: "gateway", Status: models.SpanStatusOK},
+			{ServiceName: "payment-service", Status: models.SpanStatusOK},
+		}},
+		{TraceID: "jaeger", Spans: []models.Span{
+			{ServiceName: "jaeger", Status: models.SpanStatusError},
+		}},
+	}
+
+	metrics := ServiceTraceMetricsFromTraces(traces)
+	payment := metrics["payment-service"]
+	if payment.RequestCount != 2 || payment.ErrorCount != 1 || payment.ErrorRate != 0.5 {
+		t.Errorf("payment metrics = %+v, want 2 requests, 1 failed trace, 50%% error rate", payment)
+	}
+	gateway := metrics["gateway"]
+	if gateway.RequestCount != 2 || gateway.ErrorCount != 0 || gateway.ErrorRate != 0 {
+		t.Errorf("gateway metrics = %+v, want 2 successful requests", gateway)
+	}
+	if _, exists := metrics["jaeger"]; exists {
+		t.Error("Jaeger internals must not be included in service metrics")
+	}
+}
